@@ -11,6 +11,13 @@ Running log of feedback from real use, with status. Newest first.
   rather than song id, which also fixes removing a song that's queued twice (the old
   `removeFromQueue(id)` found the first copy, often an already-played one, and did nothing).
   Not clicked through in the app.
+- [x] **Queue drag felt slow and laggy.** Two causes. (1) The drag was measured in the row's own
+  coordinate space, but the row is moved with `.offset`, so each move shifted the space the next
+  reading came from: the row trailed the pointer and jittered. Now measured in `.global` space
+  (same fix applied to playlist reordering, which had the same code). (2) The popover was a
+  computed property of the player bar, so every drag move — and the bar's 4×/s position tick —
+  rebuilt the whole bar and every queue row. It is now its own `UpNextList` view with rows split
+  out into `UpNextRowContent`, so a drag move redraws only the dragged row and the drop line.
 
 ## 2026-11-25 session — the Device screen works with the device unplugged
 

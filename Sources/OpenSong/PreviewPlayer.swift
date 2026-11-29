@@ -396,11 +396,6 @@ struct PreviewPlayerBar: View {
     @Environment(\.theme) private var theme
     let model: PreviewPlayerModel
     @State private var showQueue = false
-    /// Queue reordering: same plain-drag approach as the playlist screen (see PlaylistDetailView
-    /// for why it isn't onDrag/onDrop). Only the dragged row moves until the mouse comes up.
-    @State private var queueDragOffset: Int?
-    @State private var queueDragTranslation: CGFloat = 0
-    @State private var queueRowStride: CGFloat = 39
 
     var body: some View {
         HStack(spacing: 12) {
@@ -448,7 +443,7 @@ struct PreviewPlayerBar: View {
             Button { showQueue.toggle() } label: {
                 Image(systemName: "list.bullet").font(.system(size: 13)).foregroundStyle(model.upNext.isEmpty ? theme.text3 : theme.text2)
             }.buttonStyle(.plain).disabled(model.upNext.isEmpty && !showQueue)
-                .popover(isPresented: $showQueue, arrowEdge: .top) { queuePopover }
+                .popover(isPresented: $showQueue, arrowEdge: .top) { UpNextList(model: model) }
 
             // Volume
             HStack(spacing: 6) {
@@ -463,8 +458,50 @@ struct PreviewPlayerBar: View {
         .background(theme.header)
     }
 
+
+    /// Normal → repeat queue → repeat one. Off is drawn in the dim colour and the two repeat modes
+    /// in the accent, so the state reads at a glance without a label.
+    private var repeatButton: some View {
+        let mode = model.repeatMode
+        let (icon, help): (String, String) = {
+            switch mode {
+            case .off: return ("repeat", "Play through once — click to repeat the queue")
+            case .all: return ("repeat", "Repeating the queue — click to repeat this track")
+            case .one: return ("repeat.1", "Repeating this track — click to play through once")
+            }
+        }()
+        return Button { model.cycleRepeatMode() } label: {
+            Image(systemName: icon).font(.system(size: 12, weight: mode == .off ? .regular : .semibold))
+                .foregroundStyle(mode == .off ? theme.text3 : theme.accent)
+        }
+        .buttonStyle(.plain).help(help)
+        .accessibilityLabel(help)
+    }
+
+    private func transportButton(_ icon: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: icon).font(.system(size: 12)) }
+            .buttonStyle(.plain).foregroundStyle(theme.text2)
+    }
+}
+
+/// Album-art-only takeover: fills the window with just the current track's cover (whole cover,
+/// centered on black — a square tile). Transport controls + a return button fade in on hover.
+/// The Up Next popover. Its own view so that drag state (and the player's 4×/s position ticks,
+/// which re-render the bar) only redraw what they touch: a drag move changes one CGFloat here, and
+/// the rows themselves are `UpNextRowContent`, whose inputs don't change mid-drag.
+///
+/// Reordering is the same plain-drag approach as the playlist screen (see PlaylistDetailView for
+/// why it isn't onDrag/onDrop). Only the dragged row moves until the mouse comes up.
+struct UpNextList: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.theme) private var theme
+    let model: PreviewPlayerModel
+    @State private var queueDragOffset: Int?
+    @State private var queueDragTranslation: CGFloat = 0
+    @State private var queueRowStride: CGFloat = 39
+
     /// Scrollable "Up next" list; each row has a minus button to drop it from the queue.
-    private var queuePopover: some View {
+    var body: some View {
         let up = model.upNext
         return VStack(alignment: .leading, spacing: 0) {
             Text("Up Next").font(.system(size: 12, weight: .semibold)).foregroundStyle(theme.text)
@@ -482,11 +519,7 @@ struct PreviewPlayerBar: View {
                             HStack(spacing: 8) {
                                 Image(systemName: "line.3.horizontal").font(.system(size: 10))
                                     .foregroundStyle(theme.text3)
-                                ArtworkThumbnail(path: song.path, seed: song.album, size: 26, corner: 3, version: store.artVersion)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(song.title).font(.system(size: 12)).foregroundStyle(theme.text).lineLimit(1)
-                                    Text(song.artist).font(.system(size: 10)).foregroundStyle(theme.text3).lineLimit(1)
-                                }
+                                UpNextRowContent(song: song, artVersion: store.artVersion)
                                 Spacer(minLength: 8)
                                 Button { model.removeUpNext(at: i) } label: {
                                     Image(systemName: "minus.circle").font(.system(size: 13)).foregroundStyle(theme.text3)
@@ -539,7 +572,7 @@ struct PreviewPlayerBar: View {
 
     /// `minimumDistance` keeps clicks on the remove button working.
     private func queueReorderGesture(offset: Int, count: Int) -> some Gesture {
-        DragGesture(minimumDistance: 5)
+        DragGesture(minimumDistance: 5, coordinateSpace: .global)
             .onChanged { value in
                 if queueDragOffset == nil { queueDragOffset = offset }
                 queueDragTranslation = value.translation.height
@@ -557,34 +590,24 @@ struct PreviewPlayerBar: View {
         queueDragOffset = nil
         queueDragTranslation = 0
     }
+}
 
-    /// Normal → repeat queue → repeat one. Off is drawn in the dim colour and the two repeat modes
-    /// in the accent, so the state reads at a glance without a label.
-    private var repeatButton: some View {
-        let mode = model.repeatMode
-        let (icon, help): (String, String) = {
-            switch mode {
-            case .off: return ("repeat", "Play through once — click to repeat the queue")
-            case .all: return ("repeat", "Repeating the queue — click to repeat this track")
-            case .one: return ("repeat.1", "Repeating this track — click to play through once")
+private struct UpNextRowContent: View {
+    let song: SongRow
+    let artVersion: Int
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ArtworkThumbnail(path: song.path, seed: song.album, size: 26, corner: 3, version: artVersion)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(song.title).font(.system(size: 12)).foregroundStyle(theme.text).lineLimit(1)
+                Text(song.artist).font(.system(size: 10)).foregroundStyle(theme.text3).lineLimit(1)
             }
-        }()
-        return Button { model.cycleRepeatMode() } label: {
-            Image(systemName: icon).font(.system(size: 12, weight: mode == .off ? .regular : .semibold))
-                .foregroundStyle(mode == .off ? theme.text3 : theme.accent)
         }
-        .buttonStyle(.plain).help(help)
-        .accessibilityLabel(help)
-    }
-
-    private func transportButton(_ icon: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: icon).font(.system(size: 12)) }
-            .buttonStyle(.plain).foregroundStyle(theme.text2)
     }
 }
 
-/// Album-art-only takeover: fills the window with just the current track's cover (whole cover,
-/// centered on black — a square tile). Transport controls + a return button fade in on hover.
 struct ArtWindowView: View {
     let model: PreviewPlayerModel
     var onReturn: () -> Void = {}

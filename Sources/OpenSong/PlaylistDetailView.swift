@@ -106,7 +106,7 @@ struct PlaylistDetailView: View {
 
     /// Drag a row to a new place. `minimumDistance` keeps ordinary clicks and double-clicks working.
     private func reorderGesture(song: SongRow, index: Int) -> some Gesture {
-        DragGesture(minimumDistance: 5)
+        DragGesture(minimumDistance: 5, coordinateSpace: .global)
             .onChanged { value in
                 if draggingID == nil {
                     draggingID = song.id
