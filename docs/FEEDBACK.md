@@ -2,6 +2,16 @@
 
 Running log of feedback from real use, with status. Newest first.
 
+## 2026-11-29 — reorder the play queue
+
+- [x] **Up Next can be rearranged.** Drag a row (handle on the left) to move it; a line shows where
+  it lands and the move commits on mouse-up, using the same plain-gesture approach as playlist
+  reordering (`RowDrag`). Context menu adds Move to Top / Up / Down. Only the upcoming part of the
+  queue changes, so the current track keeps playing. Rows are now keyed and removed by position
+  rather than song id, which also fixes removing a song that's queued twice (the old
+  `removeFromQueue(id)` found the first copy, often an already-played one, and did nothing).
+  Not clicked through in the app.
+
 ## 2026-11-25 session — the Device screen works with the device unplugged
 
 - [x] **The Device screen was a dead end without the Walkman plugged in**: just a "No device

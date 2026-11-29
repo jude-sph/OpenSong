@@ -202,8 +202,18 @@ final class PreviewPlayerModel {
     }
 
     /// Remove an upcoming song from the queue (won't touch the current/played portion).
-    func removeFromQueue(_ id: Int64) {
-        if let i = queue.firstIndex(where: { $0.id == id }), i > index { queue.remove(at: i) }
+    /// `offset` is a position in `upNext`, not a song id: the same song can be queued twice.
+    func removeUpNext(at offset: Int) {
+        let i = index + 1 + offset
+        if queue.indices.contains(i) { queue.remove(at: i) }
+    }
+
+    /// Move an upcoming song to another place in Up Next. Offsets are positions in `upNext`; the
+    /// current and already-played part of the queue is untouched, so playback carries on.
+    func moveUpNext(from: Int, to: Int) {
+        guard index + 1 < queue.count else { return }
+        let moved = RowDrag.reorder(upNext, from: from, to: to)
+        queue.replaceSubrange((index + 1)..., with: moved)
     }
 
     func seek(toFraction f: Double) {
@@ -386,6 +396,11 @@ struct PreviewPlayerBar: View {
     @Environment(\.theme) private var theme
     let model: PreviewPlayerModel
     @State private var showQueue = false
+    /// Queue reordering: same plain-drag approach as the playlist screen (see PlaylistDetailView
+    /// for why it isn't onDrag/onDrop). Only the dragged row moves until the mouse comes up.
+    @State private var queueDragOffset: Int?
+    @State private var queueDragTranslation: CGFloat = 0
+    @State private var queueRowStride: CGFloat = 39
 
     var body: some View {
         HStack(spacing: 12) {
@@ -461,26 +476,86 @@ struct PreviewPlayerBar: View {
             } else {
                 ScrollView {
                     VStack(spacing: 0) {
-                        ForEach(up) { song in
+                        // Keyed by position: the same song can be queued more than once.
+                        ForEach(Array(up.enumerated()), id: \.offset) { i, song in
+                            let dragging = queueDragOffset == i
                             HStack(spacing: 8) {
+                                Image(systemName: "line.3.horizontal").font(.system(size: 10))
+                                    .foregroundStyle(theme.text3)
                                 ArtworkThumbnail(path: song.path, seed: song.album, size: 26, corner: 3, version: store.artVersion)
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(song.title).font(.system(size: 12)).foregroundStyle(theme.text).lineLimit(1)
                                     Text(song.artist).font(.system(size: 10)).foregroundStyle(theme.text3).lineLimit(1)
                                 }
                                 Spacer(minLength: 8)
-                                Button { model.removeFromQueue(song.id) } label: {
+                                Button { model.removeUpNext(at: i) } label: {
                                     Image(systemName: "minus.circle").font(.system(size: 13)).foregroundStyle(theme.text3)
                                 }.buttonStyle(.plain).help("Remove from queue")
                             }
                             .padding(.horizontal, 12).padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                            .background(dragging ? theme.stripe : Color.clear)
+                            .offset(y: dragging ? queueDragTranslation : 0)
+                            .zIndex(dragging ? 1 : 0)
+                            .shadow(color: .black.opacity(dragging ? 0.25 : 0), radius: 6)
+                            .gesture(queueReorderGesture(offset: i, count: up.count))
+                            .contextMenu {
+                                if i > 0 { Button("Move to Top") { model.moveUpNext(from: i, to: 0) } }
+                                if i > 0 { Button("Move Up") { model.moveUpNext(from: i, to: i - 1) } }
+                                if i < up.count - 1 { Button("Move Down") { model.moveUpNext(from: i, to: i + 1) } }
+                                Divider()
+                                Button("Remove from Queue", role: .destructive) { model.removeUpNext(at: i) }
+                            }
                         }
+                    }
+                    // Where the dragged row will land: above the target when moving up, below it
+                    // when moving down.
+                    .overlay(alignment: .top) {
+                        if let start = queueDragOffset,
+                           case let target = queueDropTarget(start: start, count: up.count), target != start {
+                            Rectangle().fill(theme.accent).frame(height: 2)
+                                .offset(y: CGFloat(target > start ? target + 1 : target) * queueRowStride)
+                        }
+                    }
+                    .background(GeometryReader { geo in
+                        Color.clear.preference(key: RowStrideKey.self,
+                                               value: up.isEmpty ? 39 : geo.size.height / CGFloat(up.count))
+                    })
+                    .onPreferenceChange(RowStrideKey.self) { stride in
+                        Task { @MainActor in queueRowStride = max(1, stride) }
                     }
                 }.frame(maxHeight: 280)
             }
         }
         .frame(width: 300)
         .background(theme.sheet)
+        .onDisappear { endQueueDrag() }
+    }
+
+    private func queueDropTarget(start: Int, count: Int) -> Int {
+        RowDrag.targetIndex(startIndex: start, translation: queueDragTranslation,
+                            rowStride: queueRowStride, count: count)
+    }
+
+    /// `minimumDistance` keeps clicks on the remove button working.
+    private func queueReorderGesture(offset: Int, count: Int) -> some Gesture {
+        DragGesture(minimumDistance: 5)
+            .onChanged { value in
+                if queueDragOffset == nil { queueDragOffset = offset }
+                queueDragTranslation = value.translation.height
+            }
+            .onEnded { _ in
+                if let start = queueDragOffset {
+                    let target = queueDropTarget(start: start, count: count)
+                    if target != start { model.moveUpNext(from: start, to: target) }
+                }
+                endQueueDrag()
+            }
+    }
+
+    private func endQueueDrag() {
+        queueDragOffset = nil
+        queueDragTranslation = 0
     }
 
     /// Normal → repeat queue → repeat one. Off is drawn in the dim colour and the two repeat modes

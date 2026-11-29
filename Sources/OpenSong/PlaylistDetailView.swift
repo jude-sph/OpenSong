@@ -204,7 +204,7 @@ struct PlaylistDetailView: View {
 
 
 /// One row's height including its divider, measured from the rendered list.
-private struct RowStrideKey: PreferenceKey {
+struct RowStrideKey: PreferenceKey {
     static let defaultValue: CGFloat = 41
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
