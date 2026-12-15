@@ -19,7 +19,7 @@
 - **Device audio:** target **MP3 192 kbps 44.1 kHz**, with **EBU R128** loudness normalization. Device supports MP3/AAC/WMA/WAV only — **never target Opus/FLAC/ALAC for the device**.
 - **Sanitizer:** strip FAT-illegal chars `\ / : * ? " < > |` and control chars; trim trailing dots/spaces; preserve Unicode. Same function for tree placement and playlist paths.
 - **Never downgrade a master:** dedup keeps the higher-bitrate copy; lossless masters always transcode to MP3 for the device; skip-transcode only when master is MP3 ≤ target bitrate.
-- **Design source of truth:** `OpenSong UI design docs/` (British Racing Green accent `#12452b`/`#46a374`, full token table in README).
+- **Design source of truth:** `docs/design/` (British Racing Green accent `#12452b`/`#46a374`, full token table in README).
 - **Commit + push** after each green task: `git push` to `origin` (`github.com/jude-sph/OpenSong`), branch `phase-1`.
 
 ---

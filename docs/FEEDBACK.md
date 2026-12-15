@@ -1159,7 +1159,7 @@ pushed to the Walkman by hand — covers now display on the player.
   AppleScript), cache on disk, show in the compare rows (gradient fallback if none).
 
 
-- [x] **New app icon** — using the provided `OpenSong-icon-macos/AppIcon.icns`.
+- [x] **New app icon** — using the provided `docs/icon-source/AppIcon.icns`.
 - [x] **Consistent green** — dark mode used a lighter green; now always the light-mode
   British Racing Green (#12452b) in both themes.
 - [x] **Version in Settings + quoted on build** — `VERSION` file drives the app version;
@@ -1279,3 +1279,11 @@ pushed to the Walkman by hand — covers now display on the player.
   `.o` files, run `swift package clean`.
 - **Live screenshots blocked**: the automation session can't composite the app window to the
   display (Spaces); verify UI via `OPENSONG_RENDER=1` offscreen render instead.
+
+## 2026-12-15 — Apple Music list fixes + repo tidy
+
+- [x] **Repo root cluttered** — ~300 leaked SwiftPM intermediates (`*.o`/`*.d`/`*.swiftdeps`, untracked, July) deleted; `OpenSong UI design docs/` → `docs/design/`, `OpenSong-icon-macos/` → `docs/icon-source/`.
+- [x] **Blank gap scrolling Apple Music playlists** — root cause: playlist `id` was its name, and the library has six "Untitled Playlist"s; duplicate ForEach ids make LazyVStack drop rows. Playlists now carry Music's persistent ID (also used for their artwork, so same-named playlists stop sharing a cover).
+- [x] **"Add to Pending" looked like it did nothing** — the list-row button counted tracks *not owned*, which still includes ones already in Pending, so it never changed. New shared row status (Apple Music + Spotify): "Add N to Pending" → "Add N more" → amber "N in Pending" → "Complete".
+- [x] **Back from a playlist reset the list to the top** — list scroll position now kept in the store (Apple Music + Spotify), same approach as the album grid.
+- Perf: `isPending`/`isOwned` wish lookups are now a memoised set instead of a scan of every wish per track.

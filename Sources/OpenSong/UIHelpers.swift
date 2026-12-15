@@ -21,6 +21,44 @@ struct ScrollOrStack<C: View>: View {
     }
 }
 
+/// A `ScrollOrStack` whose scroll position lives outside the view (in the store), so a list that is
+/// torn down when you open one of its rows comes back scrolled to where you left it. The content's
+/// ForEach ids must be the same type as `position`.
+struct RememberedScrollList<C: View>: View {
+    @Binding var position: String?
+    @ViewBuilder var content: C
+    var body: some View {
+        if renderMode {
+            VStack(alignment: .leading, spacing: 0) { content; Spacer(minLength: 0) }
+        } else {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) { content }.scrollTargetLayout()
+            }
+            .scrollPosition(id: $position, anchor: .top)
+        }
+    }
+}
+
+/// The trailing status of a playlist row in the Apple Music / Spotify lists. Tracks already in
+/// Pending are still "missing" (not owned yet), so the button must count only what's left to add —
+/// otherwise it keeps offering "Add N" after you've clicked it and looks like it did nothing.
+struct CollectionPendingStatus: View {
+    let missing: Int          // not owned
+    let pending: Int          // of those, already in Pending
+    let add: () -> Void
+    @Environment(\.theme) private var theme
+    var body: some View {
+        if missing == 0 {
+            Label("Complete", systemImage: "checkmark.circle.fill").font(.system(size: 12)).foregroundStyle(theme.green)
+        } else if pending < missing {
+            Button(pending == 0 ? "Add \(missing) to Pending" : "Add \(missing - pending) more to Pending", action: add)
+                .buttonStyle(AccentButton())
+        } else {
+            Label("\(pending) in Pending", systemImage: "clock.fill").font(.system(size: 12)).foregroundStyle(theme.amber)
+        }
+    }
+}
+
 /// Custom segmented control (matches the design; renders offscreen unlike Picker).
 struct SegmentedControl<T: Hashable>: View {
     let options: [(label: String, value: T)]

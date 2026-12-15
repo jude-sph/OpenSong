@@ -239,7 +239,7 @@ songs/albums). This is the desired state the sync reconciles toward.
 
 ## 8. UI
 
-**Design reference:** `OpenSong UI design docs/` (README + `OpenSong.dc.html`, a
+**Design reference:** `docs/design/` (README + `OpenSong.dc.html`, a
 high-fidelity interactive HTML prototype of all 10 screens in both themes). We
 **recreate it natively in SwiftUI** (`NavigationSplitView` source list, `Table`,
 toolbar segmented/search, `.sheet`/`.popover`, `ProgressView`) — the HTML is a

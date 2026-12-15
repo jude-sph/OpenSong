@@ -55,7 +55,7 @@ final class AppStore {
     var lastMessage: String? = nil
 
     // Wishlist / acquisition (Phase 2)
-    var wishItems: [WishItem] = []
+    var wishItems: [WishItem] = [] { didSet { wishKeysMemo = nil } }
     var matchWishID: Int64? = nil
     var matchStep: MatchStep = .loading
     var matchCandidates: [RankedCandidate] = []
@@ -105,6 +105,10 @@ final class AppStore {
     var spotifyInput = ""
     var spotifyPlaylists: [SpotifyPlaylist] = []   // the loaded user's playlists, or a single pasted one
     var spotifyDetail: SpotifyPlaylist? = nil
+    /// The row the Apple Music / Spotify lists were scrolled to, so opening a playlist and coming
+    /// back lands where you left off (the list view is rebuilt on return, losing its own state).
+    @ObservationIgnored var appleMusicScrollID: String? = nil   // ignored: scrolling must not re-render
+    @ObservationIgnored var spotifyScrollID: String? = nil
     var spotifyLoading = false
     var spotifyError: String? = nil
     var spotifySourceLabel = ""                    // "user: jude" / "playlist" — for the header
@@ -2036,11 +2040,23 @@ final class AppStore {
     }
 
     /// A wish (in the given download state) whose title+artist match, normalized.
+    /// Set lookup instead of a scan: list rows ask this for every track of every visible
+    /// playlist, which was (tracks × wishes) normalisations per row per render.
     private func hasWish(title: String, artist: String, downloaded: Bool) -> Bool {
-        let nt = norm(title), na = norm(artist)
-        return wishItems.contains {
-            ($0.state == .downloaded) == downloaded && norm($0.title) == nt && norm($0.artist) == na
+        let keys = wishKeys()
+        return (downloaded ? keys.downloaded : keys.pending).contains(norm(title) + "\u{1F}" + norm(artist))
+    }
+    @ObservationIgnored private var wishKeysMemo: (pending: Set<String>, downloaded: Set<String>)?
+    private func wishKeys() -> (pending: Set<String>, downloaded: Set<String>) {
+        let items = wishItems            // read through the observed property so views still track it
+        if let m = wishKeysMemo { return m }
+        var pending = Set<String>(), downloaded = Set<String>()
+        for w in items {
+            let k = norm(w.title) + "\u{1F}" + norm(w.artist)
+            if w.state == .downloaded { downloaded.insert(k) } else { pending.insert(k) }
         }
+        wishKeysMemo = (pending, downloaded)
+        return (pending, downloaded)
     }
 
     func markMissing(_ col: AppleMusicCollection) {

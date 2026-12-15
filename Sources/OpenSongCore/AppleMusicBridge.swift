@@ -29,7 +29,8 @@ public struct AppleMusicBridge: Sendable {
           for (let i = 0; i < n; i++) {
             const pl = pls[i];
             let name; try { name = pl.name(); } catch (e) { continue; }
-            let smart = false, cls = '';
+            let smart = false, cls = '', pid = '';
+            try { pid = pl.persistentID(); } catch (e) {}
             try { smart = pl.smart(); } catch (e) {}
             try { cls = Automation.getDisplayString(pl.class()); } catch (e) { try { cls = String(pl.class()); } catch (e2) {} }
             let names = [], artists = [], albumArtists = [], albums = [], durs = [], locs = [], clouds = [], tracknums = [], discnums = [], addeds = [];
@@ -56,7 +57,7 @@ public struct AppleMusicBridge: Sendable {
                 track: tracknums[j] || 0, disc: discnums[j] || 0, added: epoch(addeds[j])
               });
             }
-            out.push({name: name, kind: 'playlist', smart: smart, cls: cls, tracks: tracks});
+            out.push({name: name, pid: pid, kind: 'playlist', smart: smart, cls: cls, tracks: tracks});
           }
           return JSON.stringify({collections: out});
         }
@@ -158,13 +159,18 @@ public struct AppleMusicBridge: Sendable {
 
     /// Fetch a single playlist's cover artwork, writing the raw image bytes to `path`.
     /// Uses AppleScript (which can write `raw data` to a file). Returns true on success.
-    public func writePlaylistArtwork(named name: String, to path: String) -> Bool {
+    /// Pass `persistentID` when known: names aren't unique, so by name alone every same-named
+    /// playlist would show the first one's cover.
+    public func writePlaylistArtwork(named name: String, persistentID: String = "", to path: String) -> Bool {
         let escaped = name.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        let target = persistentID.isEmpty
+            ? "playlist \"\(escaped)\""
+            : "(first playlist whose persistent ID is \"\(persistentID.filter { $0.isHexDigit })\")"
         let escPath = path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
         let script = """
         tell application "Music"
           try
-            set d to raw data of artwork 1 of playlist "\(escaped)"
+            set d to raw data of artwork 1 of \(target)
           on error
             return "no-art"
           end try

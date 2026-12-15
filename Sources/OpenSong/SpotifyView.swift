@@ -38,7 +38,7 @@ struct SpotifyView: View {
             } else if store.spotifyPlaylists.isEmpty {
                 emptyState
             } else {
-                ScrollOrStack(alignment: .leading) {
+                RememberedScrollList(position: $store.spotifyScrollID) {
                     ForEach(store.spotifyPlaylists) { pl in row(pl) }
                 }
             }
@@ -143,10 +143,9 @@ struct SpotifyView: View {
             }
             Spacer()
             if let own {
-                if own.missing.isEmpty {
-                    Label("Complete", systemImage: "checkmark.circle.fill").font(.system(size: 12)).foregroundStyle(theme.green)
-                } else {
-                    Button("Mark \(own.missing.count) missing") { store.markSpotifyMissing(pl) }.buttonStyle(AccentButton())
+                CollectionPendingStatus(missing: own.missing.count,
+                                        pending: own.missing.filter { store.isPendingSpotify($0) }.count) {
+                    store.markSpotifyMissing(pl)
                 }
             } else {
                 Text("Open to compare").font(.system(size: 11)).foregroundStyle(theme.text3)

@@ -8,6 +8,7 @@ struct AppleMusicArt: View {
     let name: String
     var kind: AppleMusicKind = .playlist
     var artist: String = ""
+    var persistentID: String = ""      // disambiguates same-named playlists
     var size: CGFloat
     var corner: CGFloat = 6
     @State private var image: NSImage?
@@ -19,20 +20,21 @@ struct AppleMusicArt: View {
         }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: corner))
-        .task(id: name + "␟" + artist) { await load() }
+        .task(id: name + "␟" + artist + "␟" + persistentID) { await load() }
     }
 
     private func load() async {
         image = nil
         if renderMode { return }
         let prefix = kind == .album ? "amalb" : "am"
-        let cacheKey = kind == .album ? name + "␟" + artist : name
+        let cacheKey = kind == .album ? name + "␟" + artist
+                     : (persistentID.isEmpty ? name : "#" + persistentID)
         let cache = ArtworkCache.dir().appendingPathComponent("\(prefix)-\(ArtworkCache.key(cacheKey)).img")
         if !FileManager.default.fileExists(atPath: cache.path) {
-            let n = name, a = artist, k = kind
+            let n = name, a = artist, k = kind, pid = persistentID
             let ok = await Task.detached {
                 k == .album ? AppleMusicBridge().writeAlbumArtwork(album: n, artist: a, to: cache.path)
-                            : AppleMusicBridge().writePlaylistArtwork(named: n, to: cache.path)
+                            : AppleMusicBridge().writePlaylistArtwork(named: n, persistentID: pid, to: cache.path)
             }.value
             if !ok { FileManager.default.createFile(atPath: cache.path, contents: Data()); return }
         }
@@ -79,7 +81,7 @@ struct AppleMusicView: View {
             } else if collections.isEmpty {
                 emptyState
             } else {
-                ScrollOrStack(alignment: .leading) {
+                RememberedScrollList(position: $store.appleMusicScrollID) {
                     ForEach(collections) { col in row(col) }
                 }
             }
@@ -127,7 +129,8 @@ struct AppleMusicView: View {
         let own = store.ownership(col)
         let frac = own.total > 0 ? Double(own.owned) / Double(own.total) : 0
         return HStack(spacing: 12) {
-            AppleMusicArt(name: col.name, kind: col.kind, artist: col.albumArtist, size: 46)
+            AppleMusicArt(name: col.name, kind: col.kind, artist: col.albumArtist,
+                          persistentID: col.persistentID, size: 46)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(col.name).font(.system(size: 13, weight: .medium)).foregroundStyle(theme.text).lineLimit(1)
@@ -145,10 +148,9 @@ struct AppleMusicView: View {
                 ProgressBar(value: frac).frame(width: 260)
             }
             Spacer()
-            if own.missing.isEmpty {
-                Label("Complete", systemImage: "checkmark.circle.fill").font(.system(size: 12)).foregroundStyle(theme.green)
-            } else {
-                Button("Mark \(own.missing.count) missing") { store.markMissing(col) }.buttonStyle(AccentButton())
+            CollectionPendingStatus(missing: own.missing.count,
+                                    pending: own.missing.filter { store.isPending($0) }.count) {
+                store.markMissing(col)
             }
             Image(systemName: "chevron.right").font(.system(size: 12)).foregroundStyle(theme.text3)
         }

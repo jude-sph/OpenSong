@@ -42,20 +42,25 @@ public struct AppleMusicTrack: Sendable, Equatable {
 public enum AppleMusicKind: String, Sendable, Equatable { case playlist, album, artist }
 
 public struct AppleMusicCollection: Sendable, Equatable, Identifiable {
-    /// Playlists are unique by name; albums can share a name across artists, so include the
-    /// album artist to keep list identity (and SwiftUI ForEach keys) stable.
+    /// Playlist names are NOT unique (Music happily keeps six "Untitled Playlist"s), so a playlist
+    /// is keyed by Music's persistent ID when known — duplicate ForEach keys make a LazyVStack drop
+    /// rows, leaving a blank gap that wanders as you scroll. Albums can share a name across
+    /// artists, so they include the album artist.
     public var id: String {
-        kind == .album ? "album:\(name):\(tracks.first?.effectiveAlbumArtist ?? "")"
-                       : "\(kind.rawValue):\(name)"
+        if kind == .album { return "album:\(name):\(tracks.first?.effectiveAlbumArtist ?? "")" }
+        return persistentID.isEmpty ? "\(kind.rawValue):\(name)" : "\(kind.rawValue):#\(persistentID)"
     }
     public var name: String
+    /// Music's persistent ID for a playlist ("" when unknown, e.g. albums and sample data).
+    public var persistentID: String
     public var kind: AppleMusicKind
     public var tracks: [AppleMusicTrack]
     public var smart: Bool
     public var cls: String        // Music's class display string, e.g. "user playlist", "subscription playlist"
     public init(name: String, kind: AppleMusicKind, tracks: [AppleMusicTrack],
-                smart: Bool = false, cls: String = "") {
+                smart: Bool = false, cls: String = "", persistentID: String = "") {
         self.name = name; self.kind = kind; self.tracks = tracks; self.smart = smart; self.cls = cls
+        self.persistentID = persistentID
     }
 
     /// A short tag when the playlist wasn't hand-made by the user (smart, or added from the
@@ -143,7 +148,8 @@ public enum AppleMusicParser {
             }
             return AppleMusicCollection(name: name, kind: kind, tracks: tracks,
                                         smart: (col["smart"] as? Bool) ?? false,
-                                        cls: (col["cls"] as? String) ?? "")
+                                        cls: (col["cls"] as? String) ?? "",
+                                        persistentID: (col["pid"] as? String) ?? "")
         }
     }
 }

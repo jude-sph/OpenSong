@@ -23,6 +23,15 @@ func registerAppleMusicTests() {
         try t.expect(cols[0].tracks[1].isCloud, "nikes is cloud")
         try t.expect(!cols[0].tracks[1].isImportableLocal, "cloud not importable")
     }
+    t.test("same-named playlists get distinct ids via persistent ID") {
+        // Music keeps duplicate names (e.g. several "Untitled Playlist"s). Equal ids made the
+        // LazyVStack in the Apple Music list drop rows, leaving a blank gap while scrolling.
+        let json = #"{"collections":[{"name":"Untitled Playlist","pid":"AAA1","kind":"playlist","tracks":[]},{"name":"Untitled Playlist","pid":"BBB2","kind":"playlist","tracks":[]}]}"#
+        let cols = AppleMusicParser.parse(json.data(using: .utf8)!)
+        try t.expectEqual(cols.map(\.persistentID), ["AAA1", "BBB2"], "persistent ids parsed")
+        try t.expect(cols[0].id != cols[1].id, "distinct ids")
+        try t.expectEqual(AppleMusicParser.parse(cannedAM)[0].id, "playlist:chill", "no pid → name id")
+    }
     t.test("normalize strips feat/remaster/punctuation/case") {
         try t.expectEqual(AppleMusicCompare.normalize("Nikes (feat. Someone)"), "nikes", "feat stripped")
         try t.expectEqual(AppleMusicCompare.normalize("Ivy (2016 Remaster)"), "ivy", "remaster stripped")
