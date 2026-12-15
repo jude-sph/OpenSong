@@ -1,3 +1,4 @@
+import SwiftUI
 import Foundation
 import Observation
 import AppKit
@@ -102,6 +103,13 @@ final class AppStore {
         didSet { UserDefaults.standard.set(showLyrics, forKey: "showLyrics") }
     }
     var lyricsVersion = 0                        // bump when a song's saved lyrics change
+    /// While the window resizes to open/close the panel, the content area is held at this width so
+    /// the panel is uncovered by the moving window edge — one motion, nothing else shifts.
+    var lyricsFrozenContentWidth: CGFloat? = nil
+    @ObservationIgnored weak var mainWindow: NSWindow?
+    @ObservationIgnored var contentAreaWidth: CGFloat = 0
+    @ObservationIgnored private var lyricsGrew: CGFloat = 0
+    @ObservationIgnored private var lyricsAnimating = false
     var lyricsFinderSongID: Int64? = nil
     var lyricsFinderResults: [LRCLibResult] = []
     var lyricsFinderLoading = false
@@ -2970,6 +2978,54 @@ final class AppStore {
         guard write, vol != nil, !syncing else { return }
         let enabled = settings.walkmanLyrics
         Task.detached(priority: .utility) { LyricsDeviceSync.reconcile(tracks, enabled: enabled) }
+    }
+
+    /// Open or close the lyrics panel as a single motion. With room on screen, the window grows
+    /// (or shrinks back) by the panel's width while the content stays exactly where it is; with no
+    /// room, the panel slides in over a narrowing content area instead.
+    func setLyricsOpen(_ open: Bool) {
+        guard open != showLyrics, !lyricsAnimating else { return }
+        let panel = LyricsPanel.width + 1                        // + its divider
+        guard let w = mainWindow, contentAreaWidth > 0, !renderMode else {
+            withAnimation(.spring(response: 0.4, dampingFraction: 0.9)) { showLyrics = open }
+            return
+        }
+        var f = w.frame
+        if open {
+            let screen = w.screen?.visibleFrame ?? f
+            guard f.width + panel <= screen.width else {
+                lyricsGrew = 0
+                withAnimation(.spring(response: 0.4, dampingFraction: 0.9)) { showLyrics = true }
+                return
+            }
+            lyricsFrozenContentWidth = contentAreaWidth
+            showLyrics = true                                    // slot starts at zero width
+            f.size.width += panel
+            if f.maxX > screen.maxX { f.origin.x = screen.maxX - f.width }
+            lyricsGrew = panel
+            animateWindow(w, to: f) { [weak self] in self?.lyricsFrozenContentWidth = nil }
+        } else if lyricsGrew > 0 {
+            lyricsFrozenContentWidth = contentAreaWidth
+            f.size.width = max(960, f.width - lyricsGrew)
+            lyricsGrew = 0
+            animateWindow(w, to: f) { [weak self] in
+                self?.showLyrics = false
+                self?.lyricsFrozenContentWidth = nil
+            }
+        } else {
+            withAnimation(.spring(response: 0.4, dampingFraction: 0.9)) { showLyrics = false }
+        }
+    }
+
+    private func animateWindow(_ w: NSWindow, to frame: NSRect, completion: @escaping @MainActor () -> Void) {
+        lyricsAnimating = true
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.32
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.25, 0.1, 0.25, 1)
+            w.animator().setFrame(frame, display: true)
+        }, completionHandler: {
+            Task { @MainActor in self.lyricsAnimating = false; completion() }
+        })
     }
 
     func setWalkmanLyrics(_ on: Bool) {

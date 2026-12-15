@@ -22,6 +22,7 @@ struct LyricsPanel: View {
         }
         .frame(width: Self.width)
         .clipped()
+        .contentShape(Rectangle())
         .environment(\.colorScheme, .dark)
     }
 
@@ -32,6 +33,9 @@ struct LyricsPanel: View {
                 .scaleEffect(1.4)
                 .blur(radius: 60)
                 .overlay(Color.black.opacity(0.52))
+                // Drawn far larger than the panel (fill + scale) and only visually cropped; without
+                // this its invisible overhang swallowed clicks and scrolling in the content area.
+                .allowsHitTesting(false)
                 .id(song.path)                       // crossfade between songs
                 .transition(.opacity.animation(.easeInOut(duration: 0.6)))
         } else {
@@ -60,7 +64,7 @@ struct LyricsPanel: View {
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .help("Find or replace this song's lyrics")
             }
-            Button { store.showLyrics = false } label: {
+            Button { store.setLyricsOpen(false) } label: {
                 Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(0.6))
             }.buttonStyle(.plain).help("Hide lyrics")
         }

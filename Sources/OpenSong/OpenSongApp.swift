@@ -35,7 +35,9 @@ struct OpenSongApp: App {
                 .preferredColorScheme(store.dark ? .dark : .light)
                 // Comfortable minimum so the sidebar + song columns aren't clipped (the art
                 // window no longer forces a square, so this can be a normal, roomier min).
-                .frame(minWidth: 960 + (store.showLyrics ? LyricsPanel.width : 0), minHeight: 640)
+                // Raised only once the panel has settled, so it can't snap the window mid-animation.
+                .frame(minWidth: 960 + (store.showLyrics && store.lyricsFrozenContentWidth == nil
+                                        ? LyricsPanel.width : 0), minHeight: 640)
                 .ignoresSafeArea()   // outermost: no titlebar dead-strip above the custom TitleBar
         }
         .windowStyle(.hiddenTitleBar)

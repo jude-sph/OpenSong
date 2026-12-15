@@ -148,21 +148,36 @@ struct RootView: View {
                 .background(theme.sidebar)
                 Divider().overlay(theme.sep)
                 content
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(width: store.lyricsFrozenContentWidth)
+                    .frame(maxWidth: store.lyricsFrozenContentWidth == nil ? .infinity : nil, maxHeight: .infinity)
                     .background(theme.content)
+                    .background(GeometryReader { g in
+                        Color.clear.preference(key: ContentWidthKey.self, value: g.size.width)
+                    })
+                    .onPreferenceChange(ContentWidthKey.self) { wd in
+                        Task { @MainActor in store.contentAreaWidth = wd }
+                    }
                 // Part of the layout rather than a popover, so it stays put as you click around.
+                // While the window is animating, its slot is whatever the moving edge has opened
+                // up, and the panel is uncovered from its leading edge.
                 if store.showLyrics {
-                    LyricsPanel(model: store.player)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                    let resizing = store.lyricsFrozenContentWidth != nil
+                    HStack(spacing: 0) {
+                        Divider().overlay(theme.sep)
+                        LyricsPanel(model: store.player)
+                    }
+                    .frame(minWidth: 0, maxWidth: resizing ? .infinity : LyricsPanel.width + 1,
+                           maxHeight: .infinity, alignment: .leading)
+                    .clipped()
+                    .transition(resizing ? .identity : .move(edge: .trailing))
                 }
             }
-            .animation(.spring(response: 0.4, dampingFraction: 0.9), value: store.showLyrics)
             Divider().overlay(theme.sep)
             PreviewPlayerBar(model: store.player)
         }
         .background(theme.content)
         .background(WindowConfigurator())
-        .background(LyricsWindowSizer(open: store.showLyrics))
+        .background(WindowCapture { store.mainWindow = $0 })
     }
 
     @ViewBuilder private var content: some View {
@@ -182,32 +197,20 @@ struct RootView: View {
     }
 }
 
-/// Opening the lyrics panel widens the window by the panel's width (as far as the screen allows)
-/// instead of squeezing the content, which has a minimum below which it would spill off both
-/// edges; closing gives back exactly what was added. The minimum window width moves with it (see
-/// OpenSongApp), so the window can't be dragged into the overflow while the panel is open.
-struct LyricsWindowSizer: NSViewRepresentable {
-    let open: Bool
-    final class Coordinator { var last: Bool?; var grew: CGFloat = 0 }
-    func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeNSView(context: Context) -> NSView { NSView() }
-    func updateNSView(_ v: NSView, context: Context) {
-        let c = context.coordinator
-        defer { c.last = open }
-        // The first pass is launch: a remembered-open panel starts in whatever size the window
-        // restored to, rather than growing it every launch.
-        guard let w = v.window, let last = c.last, last != open, !renderMode else { return }
-        var f = w.frame
-        if open {
-            let screen = w.screen?.visibleFrame ?? f
-            let target = min(f.width + LyricsPanel.width, screen.width)
-            c.grew = target - f.width
-            f.size.width = target
-            if f.maxX > screen.maxX { f.origin.x = max(screen.minX, screen.maxX - f.width) }
-        } else {
-            f.size.width = max(960, f.width - c.grew)
-            c.grew = 0
-        }
-        w.setFrame(f, display: true, animate: true)
+/// Hands the hosting window to the store (the lyrics panel resizes it).
+struct WindowCapture: NSViewRepresentable {
+    let found: (NSWindow) -> Void
+    func makeNSView(context: Context) -> NSView {
+        let v = NSView()
+        DispatchQueue.main.async { if let w = v.window { found(w) } }
+        return v
     }
+    func updateNSView(_ v: NSView, context: Context) {
+        if let w = v.window { DispatchQueue.main.async { found(w) } }
+    }
+}
+
+struct ContentWidthKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
