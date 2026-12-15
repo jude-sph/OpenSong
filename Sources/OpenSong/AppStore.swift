@@ -99,8 +99,9 @@ final class AppStore {
 
     // Lyrics (LRCLIB, saved per song for offline use).
     /// The lyrics panel beside the content. Remembered between launches.
-    var showLyrics: Bool = UserDefaults.standard.bool(forKey: "showLyrics") {
-        didSet { UserDefaults.standard.set(showLyrics, forKey: "showLyrics") }
+    // Offscreen renders neither read nor write it: they share the app's preferences domain.
+    var showLyrics: Bool = !renderMode && UserDefaults.standard.bool(forKey: "showLyrics") {
+        didSet { if !renderMode { UserDefaults.standard.set(showLyrics, forKey: "showLyrics") } }
     }
     var lyricsVersion = 0                        // bump when a song's saved lyrics change
     /// While the window resizes to open/close the panel, the content area is held at this width so

@@ -360,13 +360,7 @@ struct SongsTable: View {
                 .fontWeight(playing ? .semibold : .regular).lineLimit(1)
             // Why this track is sitting in Pending, said on the row itself rather than only there.
             if store.replacementWish(for: song.id) != nil {
-                Text("finding a new version")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(selected ? theme.selText : theme.accent)
-                    .padding(.horizontal, 5).padding(.vertical, 1)
-                    .background(
-                        Capsule().stroke(selected ? theme.selText.opacity(0.6) : theme.accent,
-                                         lineWidth: 1))
+                ReplacingTag(onAccent: selected, compact: true)
                     .help("Marked for replacement — pick a new version in Pending.")
             }
             Spacer(minLength: 8)

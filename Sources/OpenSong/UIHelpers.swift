@@ -157,3 +157,41 @@ struct ProgressBar: View {
         .frame(height: 4)
     }
 }
+
+/// "Replacing" pill for a track marked to be swapped for a new version — on its library row and
+/// its Pending row. One line, never squeezed: the title beside it truncates instead.
+struct ReplacingTag: View {
+    var onAccent = false          // on a selected (accent-filled) row
+    /// Icon only — for the library's narrow title column, where words would crowd out the title.
+    var compact = false
+    @Environment(\.theme) private var theme
+    var body: some View {
+        let fg = onAccent ? theme.selText : (theme.dark ? theme.green : theme.accent)
+        if compact {
+            Image(systemName: "arrow.triangle.2.circlepath")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(fg)
+                .frame(width: 18, height: 18)
+                .background(fg.opacity(onAccent ? 0.22 : 0.14), in: Circle())
+                .fixedSize()
+        } else {
+            full(fg)
+        }
+    }
+
+    private func full(_ fg: Color) -> some View {
+        Label("Replacing", systemImage: "arrow.triangle.2.circlepath")
+            .labelStyle(TightLabel())
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(fg)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(fg.opacity(onAccent ? 0.22 : 0.13), in: Capsule())
+            .fixedSize()
+    }
+}
+
+private struct TightLabel: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 3) { configuration.icon.imageScale(.small); configuration.title }
+    }
+}

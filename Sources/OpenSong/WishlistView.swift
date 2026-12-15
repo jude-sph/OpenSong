@@ -147,10 +147,7 @@ struct WishlistView: View {
                     // A replacement looks like any other pending item, so say which it is: choosing
                     // a version here discards the copy already in the library.
                     if wish.isReplacement {
-                        Text("replacing")
-                            .font(.system(size: 10, weight: .medium)).foregroundStyle(theme.accent)
-                            .padding(.horizontal, 5).padding(.vertical, 1)
-                            .background(Capsule().stroke(theme.accent, lineWidth: 1))
+                        ReplacingTag()
                             .help("The version you pick replaces the file already in your library.")
                     }
                 }
