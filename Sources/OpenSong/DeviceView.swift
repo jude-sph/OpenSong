@@ -99,6 +99,7 @@ struct DeviceView: View {
             if let s = store.syncStatus { syncPanel(s).padding(.horizontal, 20).padding(.top, 16) }
             capacityForecast(freeBytes: store.device.totalBytes - projectedUsed)
                 .padding(.horizontal, 20).padding(.top, 16)
+            if store.deviceKind != .shuffle { lyricsRow.padding(.horizontal, 20).padding(.top, 12) }
 
             DeviceSongSection(
                 title: "Will add on next sync", color: theme.accent, rows: preview?.willAdd ?? [],
@@ -131,6 +132,31 @@ struct DeviceView: View {
 
             Color.clear.frame(height: 24)
         }
+    }
+
+    /// Lyrics on the Walkman: how many songs have them, what they cost in space, and the switch
+    /// that adds them all (or takes them all off) — straight away when plugged in.
+    private var lyricsRow: some View {
+        let on = store.settings.walkmanLyrics
+        let summary = store.walkmanLyricsSummary
+        return HStack(spacing: 10) {
+            Image(systemName: "quote.bubble").font(.system(size: 13)).foregroundStyle(theme.text2)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Lyrics on the Walkman").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(theme.text)
+                Text(summary.map { s in
+                    s.songs == 0 ? "No synced lyrics for the songs on it yet."
+                        : "\(s.songs) song\(s.songs == 1 ? "" : "s") with synced lyrics · \(on ? "" : "would use ")\(byteLabel(s.bytes))"
+                } ?? "Synced lyrics shown on the player's screen.")
+                    .font(.system(size: 11)).foregroundStyle(theme.text3)
+            }
+            Spacer()
+            SwitchToggle(isOn: Binding(get: { on }, set: { store.setWalkmanLyrics($0) }))
+                .scaleEffect(0.8)
+                .help(on ? "Remove all lyrics from the Walkman" : "Add lyrics for every song on the Walkman")
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .background(theme.stripe, in: RoundedRectangle(cornerRadius: 8))
+        .onAppear { store.applyWalkmanLyrics(write: false) }
     }
 
     private var projectedUsed: Int64 { store.syncPreview?.projectedUsedBytes ?? store.device.usedBytes }

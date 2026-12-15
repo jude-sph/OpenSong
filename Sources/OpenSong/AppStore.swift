@@ -22,7 +22,7 @@ final class AppStore {
 
     enum Sheet: Identifiable, Equatable {
         case metadata(Int64), settings, importReview, addWish, addURL
-        case newPlaylist([Int64]), renamePlaylist(Int64), findArt(String)
+        case newPlaylist([Int64]), renamePlaylist(Int64), findArt(String), findLyrics(Int64)
         var id: String {
             switch self {
             case .metadata(let i): return "meta-\(i)"
@@ -33,6 +33,7 @@ final class AppStore {
             case .newPlaylist: return "newPlaylist"
             case .renamePlaylist(let i): return "rename-\(i)"
             case .findArt(let a): return "findArt-\(a)"
+            case .findLyrics(let i): return "findLyrics-\(i)"
             }
         }
     }
@@ -94,6 +95,23 @@ final class AppStore {
     var artFinderError: String? = nil
     var artFinderApplying = false
     var artVersion = 0                           // bump to force thumbnails to re-read the cache
+
+    // Lyrics (LRCLIB, saved per song for offline use).
+    /// The lyrics panel beside the content. Remembered between launches.
+    var showLyrics: Bool = UserDefaults.standard.bool(forKey: "showLyrics") {
+        didSet { UserDefaults.standard.set(showLyrics, forKey: "showLyrics") }
+    }
+    var lyricsVersion = 0                        // bump when a song's saved lyrics change
+    var lyricsFinderSongID: Int64? = nil
+    var lyricsFinderResults: [LRCLibResult] = []
+    var lyricsFinderLoading = false
+    var lyricsFinderError: String? = nil
+    /// Songs on the Walkman with synced lyrics, and the space their `.lrc` files take (or would).
+    var walkmanLyricsSummary: (songs: Int, bytes: Int64)? = nil
+    @ObservationIgnored private var lyricsLibrary: LyricsLibrary?
+    @ObservationIgnored private let lyricsClient = LRCLibClient(http: URLSessionHTTPClient(timeout: 15))
+    @ObservationIgnored private var lyricsBackfillRunning = false
+    @ObservationIgnored private var lyricsInFlight: Set<Int64> = []
     var artBackfilling = false                   // bulk "fix missing artwork" running
     var trackBackfilling = false                 // "fix track numbers" running
 
@@ -227,6 +245,9 @@ final class AppStore {
         }
         let store = try LibraryStore(dbURL: dbURL)
         self.store = store
+        lyricsLibrary = LyricsLibrary(dir: renderMode
+            ? FileManager.default.temporaryDirectory.appendingPathComponent("opensong-render-lyrics")
+            : try supportDir().appendingPathComponent("Lyrics", isDirectory: true))
         if renderMode, try store.allAssetsWithIdentity().isEmpty { try seedSampleData(store) }
         rebuildEngines()
         adoptKnownDeviceIfNeeded()   // so the first reload already knows what's on the device
@@ -310,6 +331,7 @@ final class AppStore {
         backfillPlaylistSources()      // one-time: recover sources for playlists made before v9
         retireAlbumPlaylists()         // albums are not playlists (one-time cleanup, then a no-op)
         materializeCompletedGroups()   // adopt finished acquisitions that never became playlists
+        backfillLyrics()               // new songs get their lyrics saved for offline use
     }
 
     /// Resolve each song's grouping artist. Within one album title, credits that are another
@@ -942,6 +964,7 @@ final class AppStore {
         syncStatus = nil
         lastMessage = error.map { "Sync failed: \($0)" } ?? "Sync complete."
         refreshDevice()
+        if error == nil { applyWalkmanLyrics() }
     }
 
     /// Force every managed track to be re-sent on the next sync.
@@ -2775,6 +2798,185 @@ final class AppStore {
                 tr("Avril 14th", "Aphex Twin", "Drukqs", 125), tr("Ivy", "Frank Ocean", "Blonde", 249),
             ], smart: true, cls: "smart playlist"),
         ]
+    }
+
+    // MARK: Lyrics
+
+    /// The saved lyrics for a song, if any (nil = never looked up). Reads `lyricsVersion`, so views
+    /// showing it refresh when lyrics are replaced.
+    func lyrics(for song: SongRow) -> LyricsRecord? {
+        _ = lyricsVersion
+        return lyricsLibrary?.load(song.identityID)
+    }
+
+    /// Look a song up now if it never has been (the panel calls this for the playing song, ahead of
+    /// the background fill reaching it). Network failure leaves it unsaved, to retry later.
+    /// Returns false only when LRCLIB couldn't be reached (so the panel can offer a retry).
+    @discardableResult
+    func fetchLyricsIfMissing(_ song: SongRow) async -> Bool {
+        guard let lib = lyricsLibrary, lib.load(song.identityID) == nil,
+              !lyricsInFlight.contains(song.identityID) else { return true }
+        return await fetchAndSaveLyrics(song, into: lib)
+    }
+
+    private func fetchAndSaveLyrics(_ song: SongRow, into lib: LyricsLibrary) async -> Bool {
+        lyricsInFlight.insert(song.identityID)
+        defer { lyricsInFlight.remove(song.identityID) }
+        let client = lyricsClient
+        let (t, a, al, d) = (song.title, song.artist, song.album, song.durationSec)
+        guard let record = try? await client.lookup(title: t, artist: a, album: al, durationSec: d) else { return false }
+        // A choice made in the finder while this was in flight wins.
+        if lib.load(song.identityID) != nil { return true }
+        try? lib.save(record, for: song.identityID)
+        lyricsVersion += 1
+        return true
+    }
+
+    /// Save lyrics for every song that has never been looked up — the whole library the first
+    /// time, then just newly added songs. A few at a time, politely; shows in the footer.
+    private func backfillLyrics() {
+        guard !renderMode, !lyricsBackfillRunning, let lib = lyricsLibrary else { return }
+        let stored = lib.storedIDs()
+        var seen = Set<Int64>()
+        let missing = songs.filter { $0.durationSec > 0 && !stored.contains($0.identityID)
+                                     && seen.insert($0.identityID).inserted }
+        guard !missing.isEmpty else { return }
+        lyricsBackfillRunning = true
+        let taskID = UUID()
+        Task {
+            var done = 0
+            var failedBatches = 0
+            let label = "Saving lyrics…"
+            var queue = missing[...]
+            while !queue.isEmpty {
+                // Two at a time: LRCLIB rate-limits per IP, so going wider only buys retries.
+                let batch = queue.prefix(2); queue = queue.dropFirst(2)
+                let ok = await withTaskGroup(of: Bool.self) { group in
+                    for song in batch { group.addTask { await self.fetchLyricsIfMissing(song) } }
+                    var any = false
+                    for await r in group where r { any = true }
+                    return any
+                }
+                // Offline (or refused) for a while: stop, and pick up where we left off next launch
+                // rather than racing through the library writing nothing.
+                failedBatches = ok ? 0 : failedBatches + 1
+                if failedBatches >= 3 { break }
+                done += batch.count
+                upsertActivity(ActivityTask(id: taskID, label: label,
+                                            progress: Double(done) / Double(missing.count),
+                                            detail: "\(done) of \(missing.count) songs"))
+            }
+            activity.removeAll { $0.id == taskID }
+            lyricsBackfillRunning = false
+            applyWalkmanLyrics()
+        }
+    }
+
+    /// Add or update a footer task in place (other jobs replace the list wholesale, so put it back
+    /// if one of them dropped it).
+    private func upsertActivity(_ task: ActivityTask) {
+        if let i = activity.firstIndex(where: { $0.id == task.id }) { activity[i] = task }
+        else { activity.append(task) }
+    }
+
+    // Finder ("Find Lyrics…"): search LRCLIB by hand, pick a result, or paste your own.
+
+    func openLyricsFinder(_ song: SongRow) {
+        lyricsFinderSongID = song.id
+        lyricsFinderResults = []
+        lyricsFinderError = nil
+        openSheet = .findLyrics(song.id)
+        searchLyrics(title: song.title, artist: song.artist)
+    }
+
+    func searchLyrics(title: String, artist: String) {
+        lyricsFinderLoading = true; lyricsFinderError = nil
+        let client = lyricsClient
+        Task {
+            do {
+                let results = try await client.search(title: title, artist: artist)
+                // Closest length first, with timed lyrics ahead of plain at equal distance.
+                let target = lyricsFinderSongID.flatMap { song($0) }?.durationSec ?? 0
+                lyricsFinderResults = results.filter { $0.record.kind != .none }.sorted {
+                    let da = abs($0.durationSec - target), db = abs($1.durationSec - target)
+                    if abs(da - db) > 1 { return da < db }
+                    return ($0.synced != nil) && ($1.synced == nil)
+                }
+                if lyricsFinderResults.isEmpty { lyricsFinderError = "No lyrics found for that search." }
+            } catch {
+                lyricsFinderResults = []
+                lyricsFinderError = "Couldn't reach LRCLIB — check your connection."
+            }
+            lyricsFinderLoading = false
+        }
+    }
+
+    /// Save the user's choice for a song (a search result, pasted text, or "no lyrics").
+    func setLyrics(_ record: LyricsRecord, forSong id: Int64) {
+        guard let lib = lyricsLibrary, let song = song(id) else { return }
+        try? lib.save(record, for: song.identityID)
+        lyricsVersion += 1
+        applyWalkmanLyrics()
+    }
+
+    /// Pasted text: timed LRC becomes synced lyrics, anything else plain.
+    func setPastedLyrics(_ text: String, forSong id: Int64) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let record = LRC.looksTimed(trimmed)
+            ? LyricsRecord(kind: .synced, synced: trimmed, source: .user)
+            : LyricsRecord(kind: .plain, plain: trimmed, source: .user)
+        setLyrics(record, forSong: id)
+    }
+
+    func seedLyricsFinderForRender(songID: Int64) {
+        guard lyricsFinderSongID != songID, let s = song(songID) else { return }
+        lyricsFinderSongID = songID
+        func r(_ id: Int, _ album: String, _ d: Double, synced: Bool, instrumental: Bool = false) -> LRCLibResult {
+            LRCLibResult(id: id, title: s.title, artist: s.artist, album: album, durationSec: d,
+                         instrumental: instrumental,
+                         synced: synced ? "[00:08.10]Sitting on the edge of the evening light\n[00:12.40]Counting every car that passes by\n[00:16.80]You said the city sounds like the sea tonight" : nil,
+                         plain: synced ? nil : "Sitting on the edge of the evening light\nCounting every car that passes by")
+        }
+        lyricsFinderResults = [r(1, s.album, s.durationSec, synced: true),
+                               r(2, s.album + " (Deluxe)", s.durationSec + 1, synced: false),
+                               r(3, "Live at the Roundhouse", s.durationSec + 41, synced: true)]
+    }
+
+    // Walkman: `.lrc` files beside managed songs, when the setting is on.
+
+    /// The managed tracks on this Walkman with the lyrics each should carry.
+    private func walkmanLyricsTracks(musicDir: URL) -> [LyricsDeviceSync.Track] {
+        guard let store, let lib = lyricsLibrary else { return [] }
+        let rows = (try? store.deviceTracks(currentUUID)) ?? []
+        let identityByAsset = Dictionary(songs.map { ($0.id, $0.identityID) }, uniquingKeysWith: { a, _ in a })
+        return rows.map { row in
+            let url = row.relativePath.split(separator: "\\").reduce(musicDir) { $0.appendingPathComponent(String($1)) }
+            let rec = identityByAsset[row.assetID].flatMap { lib.load($0) }
+            return LyricsDeviceSync.Track(audioFile: url, lrc: rec?.kind == .synced ? rec?.synced : nil)
+        }
+    }
+
+    /// Write or remove the Walkman's `.lrc` files to match the setting, if it's plugged in; and
+    /// refresh the space summary either way (estimated with the largest FAT32 cluster offline).
+    func applyWalkmanLyrics(write: Bool = true) {
+        guard !renderMode, deviceKind == .walkman || device.known else { walkmanLyricsSummary = nil; return }
+        let vol = deviceKind == .walkman ? DeviceDetector.connectedWalkman() : nil
+        let musicDir = vol?.musicDir ?? URL(fileURLWithPath: "/nonexistent")
+        let tracks = walkmanLyricsTracks(musicDir: musicDir)
+        let cluster = vol.map { LyricsDeviceSync.clusterBytes(of: $0.musicDir) } ?? 32 * 1024
+        walkmanLyricsSummary = (tracks.filter { $0.lrc != nil }.count,
+                                LyricsDeviceSync.diskBytes(tracks, clusterBytes: cluster))
+        guard write, vol != nil, !syncing else { return }
+        let enabled = settings.walkmanLyrics
+        Task.detached(priority: .utility) { LyricsDeviceSync.reconcile(tracks, enabled: enabled) }
+    }
+
+    func setWalkmanLyrics(_ on: Bool) {
+        settings.walkmanLyrics = on
+        applyWalkmanLyrics()
+        lastMessage = on ? "Lyrics will be on the Walkman\(deviceKind == .walkman ? "" : " after the next sync")."
+                         : "Lyrics removed from the Walkman\(deviceKind == .walkman ? "" : " at the next sync")."
     }
 
     private nonisolated static func appleMusicWork() async -> ([AppleMusicCollection], String?) {

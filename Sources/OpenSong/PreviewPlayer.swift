@@ -444,6 +444,12 @@ struct PreviewPlayerBar: View {
                     .foregroundStyle(model.showVisualiser ? theme.accent : theme.text3)
             }.buttonStyle(.plain).help("Open the visualiser")
 
+            // Lyrics panel (stays open beside the content until toggled off)
+            Button { store.showLyrics.toggle() } label: {
+                Image(systemName: "quote.bubble").font(.system(size: 13))
+                    .foregroundStyle(store.showLyrics ? theme.accent : theme.text3)
+            }.buttonStyle(.plain).help(store.showLyrics ? "Hide lyrics" : "Show lyrics")
+
             // Queue
             Button { showQueue.toggle() } label: {
                 Image(systemName: "list.bullet").font(.system(size: 13))

@@ -117,6 +117,7 @@ struct RootView: View {
             case .newPlaylist(let ids): NewPlaylistView(songIDs: ids).environment(store).environment(\.theme, theme)
             case .renamePlaylist(let id): RenamePlaylistView(playlistID: id).environment(store).environment(\.theme, theme)
             case .findArt: FindArtworkView().environment(store).environment(\.theme, theme)
+            case .findLyrics(let id): FindLyricsView(songID: id).environment(store).environment(\.theme, theme)
             }
         }
         .confirmationDialog("Delete from library?",
@@ -149,12 +150,19 @@ struct RootView: View {
                 content
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(theme.content)
+                // Part of the layout rather than a popover, so it stays put as you click around.
+                if store.showLyrics {
+                    LyricsPanel(model: store.player)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
             }
+            .animation(.spring(response: 0.4, dampingFraction: 0.9), value: store.showLyrics)
             Divider().overlay(theme.sep)
             PreviewPlayerBar(model: store.player)
         }
         .background(theme.content)
         .background(WindowConfigurator())
+        .background(LyricsWindowSizer(open: store.showLyrics))
     }
 
     @ViewBuilder private var content: some View {
@@ -171,5 +179,35 @@ struct RootView: View {
         case .playlist(let id): PlaylistDetailView(playlistID: id)
         case .match(let id): MatchReviewView(wishID: id)
         }
+    }
+}
+
+/// Opening the lyrics panel widens the window by the panel's width (as far as the screen allows)
+/// instead of squeezing the content, which has a minimum below which it would spill off both
+/// edges; closing gives back exactly what was added. The minimum window width moves with it (see
+/// OpenSongApp), so the window can't be dragged into the overflow while the panel is open.
+struct LyricsWindowSizer: NSViewRepresentable {
+    let open: Bool
+    final class Coordinator { var last: Bool?; var grew: CGFloat = 0 }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeNSView(context: Context) -> NSView { NSView() }
+    func updateNSView(_ v: NSView, context: Context) {
+        let c = context.coordinator
+        defer { c.last = open }
+        // The first pass is launch: a remembered-open panel starts in whatever size the window
+        // restored to, rather than growing it every launch.
+        guard let w = v.window, let last = c.last, last != open, !renderMode else { return }
+        var f = w.frame
+        if open {
+            let screen = w.screen?.visibleFrame ?? f
+            let target = min(f.width + LyricsPanel.width, screen.width)
+            c.grew = target - f.width
+            f.size.width = target
+            if f.maxX > screen.maxX { f.origin.x = max(screen.minX, screen.maxX - f.width) }
+        } else {
+            f.size.width = max(960, f.width - c.grew)
+            c.grew = 0
+        }
+        w.setFrame(f, display: true, animate: true)
     }
 }

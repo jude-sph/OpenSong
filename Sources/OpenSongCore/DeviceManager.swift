@@ -57,6 +57,11 @@ public struct DeviceManager: Sendable {
         }
         let url = comps.reduce(volume.musicDir) { $0.appendingPathComponent($1) }
         try assertUnderMusic(url)
+        // Its lyrics sibling goes with it (only ever written beside managed tracks).
+        if url.pathExtension.lowercased() != "lrc",
+           let audio = LyricsDeviceSync.resolve(url) {
+            try? FileManager.default.removeItem(at: LyricsDeviceSync.lrcURL(for: audio))
+        }
         if FileManager.default.fileExists(atPath: url.path) {
             try FileManager.default.removeItem(at: url)
         } else {

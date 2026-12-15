@@ -183,6 +183,35 @@ struct AppSettings: Codable {
     /// may already have one registered, and Spotify's only complaint is "Not matching configuration".
     var spotifyRedirectURI: String = SpotifyAuth.defaultRedirectURI
     var shuffleVoiceOver: Bool = true   // generate spoken track/playlist names for iPod Shuffle
+    /// Put `.lrc` files beside songs on the Walkman so it shows synced lyrics.
+    var walkmanLyrics: Bool = false
+
+    init() {}
+
+    /// Every key optional: the synthesized decoder throws on any missing key, and a failed load
+    /// falls back to defaults — so adding a setting would have silently reset all the others.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = AppSettings()
+        func v<T: Decodable>(_ k: CodingKeys, _ fallback: T) -> T {
+            (try? c.decodeIfPresent(T.self, forKey: k)) ?? fallback
+        }
+        libraryPath = v(.libraryPath, d.libraryPath)
+        deviceFormat = v(.deviceFormat, d.deviceFormat)
+        bitrateKbps = v(.bitrateKbps, d.bitrateKbps)
+        loudnessNormalize = v(.loudnessNormalize, d.loudnessNormalize)
+        ytDlpPath = v(.ytDlpPath, d.ytDlpPath)
+        ffmpegPath = v(.ffmpegPath, d.ffmpegPath)
+        aiCleanup = v(.aiCleanup, d.aiCleanup)
+        qualityCheck = v(.qualityCheck, d.qualityCheck)
+        searchLimit = v(.searchLimit, d.searchLimit)
+        spotifyClientID = v(.spotifyClientID, d.spotifyClientID)
+        spotifyClientSecret = v(.spotifyClientSecret, d.spotifyClientSecret)
+        savedSpotifyUsers = v(.savedSpotifyUsers, d.savedSpotifyUsers)
+        spotifyRedirectURI = v(.spotifyRedirectURI, d.spotifyRedirectURI)
+        shuffleVoiceOver = v(.shuffleVoiceOver, d.shuffleVoiceOver)
+        walkmanLyrics = v(.walkmanLyrics, d.walkmanLyrics)
+    }
 }
 
 /// Which kind of device is currently connected (they sync completely differently).

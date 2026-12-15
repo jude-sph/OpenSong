@@ -81,6 +81,12 @@ func renderScreens() {
     write("16-album-detail-dark", dark: true, size: winSize) { RootShot(view: .albumDetail) }
     write("17-artist-detail-light", dark: false, size: winSize) { RootShot(view: .artistDetail) }
     write("18-art-window-dark", dark: true, size: winSize) { RootShot(view: .artWindow) }
+    write("20-lyrics-light", dark: false, size: CGSize(width: winSize.width + LyricsPanel.width, height: winSize.height)) {
+        RootShot(view: .lyrics)
+    }
+    write("21-find-lyrics-dark", dark: true, size: CGSize(width: 720, height: 520)) {
+        SheetShot { FindLyricsFirst() }
+    }
     // Visualiser window contents (its own window, so rendered directly rather than via RootShot).
     write("19-visualiser-dark", dark: true, size: CGSize(width: 620, height: 420)) {
         ScopeView(sampler: .synthetic(), playhead: { 0.42 }, isPlaying: false)
@@ -89,7 +95,7 @@ func renderScreens() {
 
 /// Renders RootView with a pre-set active view (and optional simulated device).
 private struct RootShot: View {
-    enum Which { case allSongs, albums, artists, device, deviceOffline, deviceSyncing, firstPlaylist, wishlist, match, appleMusic, spotify, spotifyDetail, youtube, health, albumDetail, artistDetail, artWindow }
+    enum Which { case allSongs, albums, artists, device, deviceOffline, deviceSyncing, firstPlaylist, wishlist, match, appleMusic, spotify, spotifyDetail, youtube, health, albumDetail, artistDetail, artWindow, lyrics }
     let view: Which
     var simulateDevice: Bool = false
     var seedWishes: Bool = false
@@ -123,6 +129,22 @@ private struct RootShot: View {
         case .artistDetail:
             store.activeView = .artists
             if let a = store.artists.first { store.filterArtist = a.name }
+        case .lyrics:
+            if let s = store.songs.first {
+                store.player.play(s)
+                store.setLyrics(LyricsRecord(kind: .synced, synced: """
+                    [00:00.50]
+                    [00:08.10]Sitting on the edge of the evening light
+                    [00:12.40]Counting every car that passes by
+                    [00:16.80]You said the city sounds like the sea tonight
+                    [00:21.20]And I believed you, I don't know why
+                    [00:25.60]Hold on, hold on
+                    [00:29.90]The radio is playing our song
+                    [00:34.20]Hold on, hold on
+                    [00:38.50]We were never really gone
+                    """), forSong: s.id)
+                store.showLyrics = true
+            }
         case .artWindow:
             if let s = store.songs.first { store.player.play(s) }
             store.player.showArtWindow = true
@@ -181,5 +203,15 @@ private struct RepeatModesShot: View {
         let m = PreviewPlayerModel()
         m.repeatMode = mode
         return m
+    }
+}
+
+/// The Find Lyrics sheet with a few canned results, for the screenshot.
+private struct FindLyricsFirst: View {
+    @Environment(AppStore.self) private var store
+    var body: some View {
+        let id = store.songs.first?.id ?? 0
+        store.seedLyricsFinderForRender(songID: id)
+        return FindLyricsView(songID: id)
     }
 }

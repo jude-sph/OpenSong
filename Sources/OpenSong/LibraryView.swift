@@ -254,6 +254,7 @@ struct SongsTable: View {
                             if n == 1 {
                                 Button("Edit Metadata…") { store.openSheet = .metadata(song.id) }
                                 Button("Replace artwork…") { store.findArtwork(forSong: song) }
+                                Button("Find Lyrics…") { store.openLyricsFinder(song) }
                             }
                             if ids.contains(where: { store.replacementWish(for: $0) != nil }) {
                                 Button("Keep This Version") {

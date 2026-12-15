@@ -1,0 +1,288 @@
+import SwiftUI
+import OpenSongCore
+
+/// The lyrics panel on the right of the window, toggled from the player bar. It stays open while
+/// you move around the app (it's part of the layout, not a popover), and sits on a blurred,
+/// darkened copy of the cover — so the text is always light-on-dark, whatever the theme.
+struct LyricsPanel: View {
+    @Environment(AppStore.self) private var store
+    let model: PreviewPlayerModel
+    static let width: CGFloat = 330
+    @State private var unreachable: Int64? = nil     // identity whose lookup couldn't connect
+    @State private var attempt = 0
+
+    var body: some View {
+        let song = model.current
+        ZStack {
+            background(song)
+            VStack(spacing: 0) {
+                header(song)
+                content(song)
+            }
+        }
+        .frame(width: Self.width)
+        .clipped()
+        .environment(\.colorScheme, .dark)
+    }
+
+    @ViewBuilder private func background(_ song: SongRow?) -> some View {
+        if let song {
+            FillArtwork(path: song.path, seed: song.album, contentMode: .fill)
+                .frame(width: Self.width)
+                .scaleEffect(1.4)
+                .blur(radius: 60)
+                .overlay(Color.black.opacity(0.52))
+                .id(song.path)                       // crossfade between songs
+                .transition(.opacity.animation(.easeInOut(duration: 0.6)))
+        } else {
+            Color(hex: 0x1b1b1f)
+        }
+    }
+
+    private func header(_ song: SongRow?) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Lyrics").font(.system(size: 11, weight: .semibold)).tracking(0.5)
+                    .foregroundStyle(.white.opacity(0.55)).textCase(.uppercase)
+                if let song {
+                    Text(song.title).font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.85)).lineLimit(1)
+                }
+            }
+            Spacer()
+            if let song {
+                Menu {
+                    Button("Find Lyrics…") { store.openLyricsFinder(song) }
+                    Button("Remove Lyrics") { store.setLyrics(LyricsRecord(kind: .none, source: .user), forSong: song.id) }
+                } label: {
+                    Image(systemName: "ellipsis.circle").font(.system(size: 14)).foregroundStyle(.white.opacity(0.7))
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .help("Find or replace this song's lyrics")
+            }
+            Button { store.showLyrics = false } label: {
+                Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(0.6))
+            }.buttonStyle(.plain).help("Hide lyrics")
+        }
+        .padding(.horizontal, 18).padding(.top, 14).padding(.bottom, 8)
+    }
+
+    @ViewBuilder private func content(_ song: SongRow?) -> some View {
+        if let song {
+            let record = store.lyrics(for: song)
+            Group {
+                switch record?.kind {
+                case nil where unreachable == song.identityID:
+                    VStack(spacing: 12) {
+                        message(icon: "wifi.slash", "Couldn't reach the lyrics service")
+                        Button("Retry") { unreachable = nil; attempt += 1 }.buttonStyle(GlassButton())
+                    }.frame(maxHeight: .infinity)
+                case nil:
+                    message(icon: nil, "Looking for lyrics…", spinner: true)
+                case .some(.synced):
+                    SyncedLyricsView(model: model, lines: record!.lines)
+                        .id("\(song.id)-\(store.lyricsVersion)")
+                case .some(.plain):
+                    PlainLyricsView(text: record?.plain ?? "")
+                case .some(.instrumental):
+                    message(icon: "music.note", "Instrumental")
+                case .some(.none):
+                    VStack(spacing: 12) {
+                        message(icon: "text.quote", "No lyrics found")
+                        Button("Search…") { store.openLyricsFinder(song) }
+                            .buttonStyle(GlassButton())
+                    }.frame(maxHeight: .infinity)
+                }
+            }
+            .task(id: "\(song.identityID)#\(attempt)") {
+                if !(await store.fetchLyricsIfMissing(song)) { unreachable = song.identityID }
+            }
+        } else {
+            message(icon: "quote.bubble", "Play something to see its lyrics")
+        }
+    }
+
+    private func message(icon: String?, _ text: String, spinner: Bool = false) -> some View {
+        VStack(spacing: 10) {
+            if spinner { ProgressView().controlSize(.small) }
+            if let icon { Image(systemName: icon).font(.system(size: 26)).foregroundStyle(.white.opacity(0.45)) }
+            Text(text).font(.system(size: 14, weight: .medium)).foregroundStyle(.white.opacity(0.6))
+                .multilineTextAlignment(.center)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// Timed lyrics that follow the song: the current line bright with a soft glow, the rest dimmed
+/// (and, further away, very slightly blurred) — click a line to jump there. Scrolling by hand
+/// pauses the follow for a few seconds.
+private struct SyncedLyricsView: View {
+    let model: PreviewPlayerModel
+    let lines: [LyricLine]
+    @State private var current: Int? = nil
+    @State private var manualUntil: Date = .distantPast
+
+    /// A gap worth showing the breathing dots for: an empty line, or a long intro.
+    private var introGap: Bool { (lines.first?.time ?? 0) > 3 }
+
+    var body: some View {
+        if renderMode {
+            // The offscreen renderer can't draw a ScrollView: lay the lines out flat, mid-song.
+            VStack(alignment: .leading, spacing: 18) {
+                Color.clear.frame(height: 40)
+                ForEach(lines.indices, id: \.self) { i in line(i) }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+
+        } else {
+            live
+        }
+    }
+
+    private var live: some View {
+        ScrollViewReader { proxy in
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 18) {
+                    Color.clear.frame(height: 90)
+                    if introGap {
+                        BreathingDots(active: current == nil).id(-1)
+                    }
+                    ForEach(lines.indices, id: \.self) { i in
+                        line(i).id(i)
+                    }
+                    Color.clear.frame(height: 260)
+                }
+                .padding(.horizontal, 24)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .modifier(PauseFollowOnScroll(until: $manualUntil))
+            .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.08),
+                                         .init(color: .black, location: 0.85), .init(color: .clear, location: 1)],
+                                 startPoint: .top, endPoint: .bottom))
+            .onChange(of: current) { _, idx in follow(proxy, idx) }
+            .onAppear { current = LRC.currentIndex(lines, at: model.audioTime); follow(proxy, current, animated: false) }
+        }
+        // Poll the true playhead (the bar's 4×/s tick is too coarse to land a line on the beat),
+        // but only touch state when the line actually changes.
+        .task(id: lines.count) {
+            while !Task.isCancelled {
+                let idx = LRC.currentIndex(lines, at: model.audioTime + 0.15)   // a hair early reads as on time
+                if idx != current { current = idx }
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+        }
+    }
+
+    private func follow(_ proxy: ScrollViewProxy, _ idx: Int?, animated: Bool = true) {
+        guard Date() >= manualUntil else { return }
+        let target = idx ?? (introGap ? -1 : 0)
+        if animated {
+            withAnimation(.spring(response: 0.6, dampingFraction: 0.86)) { proxy.scrollTo(target, anchor: UnitPoint(x: 0, y: 0.32)) }
+        } else {
+            proxy.scrollTo(target, anchor: UnitPoint(x: 0, y: 0.32))
+        }
+    }
+
+    @ViewBuilder private func line(_ i: Int) -> some View {
+        let text = lines[i].text
+        let now = renderMode ? 3 : current     // render: a fixed mid-song moment
+        let isCurrent = now == i
+        if text.isEmpty {
+            // An instrumental break inside the song.
+            BreathingDots(active: isCurrent)
+        } else {
+            let distance = abs(i - (now ?? -1))
+            Text(text)
+                .font(.system(size: 23, weight: .bold, design: .rounded))
+                .foregroundStyle(.white.opacity(isCurrent ? 1 : (i < (now ?? -1) ? 0.30 : 0.42)))
+                // The little joy: the sung line glows softly, like light through the letters.
+                .shadow(color: .white.opacity(isCurrent ? 0.55 : 0), radius: isCurrent ? 9 : 0)
+                .shadow(color: .white.opacity(isCurrent ? 0.25 : 0), radius: isCurrent ? 22 : 0)
+                // Depth while following; crisp while you're reading by hand.
+                .blur(radius: Date() < manualUntil ? 0 : (distance >= 3 ? 1.2 : (distance == 2 ? 0.5 : 0)))
+                .scaleEffect(isCurrent ? 1 : 0.95, anchor: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .contentShape(Rectangle())
+                .onTapGesture { seek(to: lines[i].time) }
+                .animation(.spring(response: 0.5, dampingFraction: 0.8), value: isCurrent)
+                .animation(.easeOut(duration: 0.4), value: distance)
+        }
+    }
+
+    private func seek(to time: Double) {
+        guard model.duration > 0 else { return }
+        manualUntil = .distantPast            // a click means "take me there", so follow again
+        model.seek(toFraction: time / model.duration)
+        current = LRC.currentIndex(lines, at: time + 0.15)
+    }
+}
+
+/// Three dots that breathe in sequence while the music has no words — and sit dim otherwise.
+private struct BreathingDots: View {
+    let active: Bool
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: !active)) { ctx in
+            let t = ctx.date.timeIntervalSinceReferenceDate
+            HStack(spacing: 9) {
+                ForEach(0..<3, id: \.self) { k in
+                    let phase = active ? (sin(t * 3 - Double(k) * 0.7) + 1) / 2 : 0
+                    Circle().fill(.white.opacity(active ? 0.45 + 0.55 * phase : 0.3))
+                        .frame(width: 9, height: 9)
+                        .scaleEffect(active ? 0.8 + 0.35 * phase : 0.8)
+                        .shadow(color: .white.opacity(active ? 0.5 * phase : 0), radius: 6)
+                }
+            }
+        }
+        .frame(height: 26)
+        .padding(.vertical, 4)
+    }
+}
+
+/// Untimed lyrics: just the words, comfortably set, with a note that they won't follow along.
+private struct PlainLyricsView: View {
+    let text: String
+    var body: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 14) {
+                Label("Not synced to the song", systemImage: "clock.badge.xmark")
+                    .font(.system(size: 11, weight: .medium)).foregroundStyle(.white.opacity(0.5))
+                Text(text)
+                    .font(.system(size: 17, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .lineSpacing(6)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 24).padding(.vertical, 16)
+        }
+    }
+}
+
+/// Scrolling by hand holds the auto-follow off for a few seconds after you stop.
+private struct PauseFollowOnScroll: ViewModifier {
+    @Binding var until: Date
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, *) {
+            content.onScrollPhaseChange { _, phase in
+                if phase != .idle && phase != .animating { until = Date().addingTimeInterval(3.5) }
+            }
+        } else {
+            content
+        }
+    }
+}
+
+/// A translucent button for use over the blurred cover.
+struct GlassButton: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 14).padding(.vertical, 6)
+            .background(.white.opacity(configuration.isPressed ? 0.28 : 0.16), in: Capsule())
+    }
+}
