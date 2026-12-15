@@ -129,7 +129,8 @@ private struct SyncedLyricsView: View {
     let model: PreviewPlayerModel
     let lines: [LyricLine]
     @State private var current: Int? = nil
-    @State private var frames: [Int: CGRect] = [:]     // each line's frame within the column
+    @State private var frames: [Int: CGRect] = [:]     // each line's place in the column (from heights)
+    private static let spacing: CGFloat = 18
     @State private var anchorY: CGFloat = 0             // column y that sits at the reading line
     @State private var manualOffset: CGFloat = 0        // how far the reader has scrolled away
     @State private var manual = false
@@ -159,7 +160,7 @@ private struct SyncedLyricsView: View {
     }
 
     private var column: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: Self.spacing) {
             if introGap {
                 BreathingDots(active: current == nil).modifier(MeasureLine(index: -1))
             }
@@ -169,7 +170,6 @@ private struct SyncedLyricsView: View {
         }
         .padding(.horizontal, 24)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .coordinateSpace(.named(MeasureLine.space))
         .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -191,8 +191,8 @@ private struct SyncedLyricsView: View {
                                      .init(color: .black, location: 0.85), .init(color: .clear, location: 1)],
                              startPoint: .top, endPoint: .bottom))
         .background(ScrollWheelCatcher { scrolled(by: $0) })
-        .onPreferenceChange(LineFramesKey.self) { f in
-            Task { @MainActor in measured(f) }
+        .onPreferenceChange(LineHeightsKey.self) { h in
+            Task { @MainActor in measured(h) }
         }
         .onChange(of: current) { _, idx in follow(idx) }
         .onAppear { current = LRC.currentIndex(lines, at: model.audioTime) }
@@ -218,7 +218,14 @@ private struct SyncedLyricsView: View {
     private func targetY(_ idx: Int?) -> CGFloat? { frames[idx ?? (introGap ? -1 : 0)]?.midY }
 
     /// Layout changed (first appearance, a resize, a line rewrapping): re-pin without animating.
-    private func measured(_ f: [Int: CGRect]) {
+    private func measured(_ heights: [Int: CGFloat]) {
+        // Stack the heights in column order (intro dots, then lines) to get each line's place.
+        var f: [Int: CGRect] = [:], top: CGFloat = 0
+        for k in heights.keys.sorted() {
+            let h = heights[k]!
+            f[k] = CGRect(x: 0, y: top, width: 1, height: h)
+            top += h + Self.spacing
+        }
         guard f != frames else { return }
         frames = f
         if let y = targetY(current) {
@@ -250,7 +257,7 @@ private struct SyncedLyricsView: View {
     }
 
     private func tap(atColumnY y: CGFloat) {
-        guard let i = frames.filter({ $0.key >= 0 && $0.value.insetBy(dx: 0, dy: -9).contains(CGPoint(x: $0.value.midX, y: y)) })
+        guard let i = frames.filter({ $0.key >= 0 && ($0.value.minY - 9 ... $0.value.maxY + 9).contains(y) })
                 .map(\.key).first else { return }
         seek(to: lines[i].time)
     }
@@ -331,21 +338,20 @@ private struct PlainLyricsView: View {
     }
 }
 
-/// Reports a lyric line's frame within the column, so the column can be moved to put it on the
-/// reading line.
+/// Reports a lyric line's height. Only sizes: a frame in the column's coordinate space is reported
+/// mid-animation (it moves with the glide), and re-pinning to it fought the glide — a visible jolt.
 private struct MeasureLine: ViewModifier {
-    static let space = "lyrics-column"
     let index: Int
     func body(content: Content) -> some View {
         content.background(GeometryReader { g in
-            Color.clear.preference(key: LineFramesKey.self, value: [index: g.frame(in: .named(Self.space))])
+            Color.clear.preference(key: LineHeightsKey.self, value: [index: g.size.height])
         })
     }
 }
 
-private struct LineFramesKey: PreferenceKey {
-    static let defaultValue: [Int: CGRect] = [:]
-    static func reduce(value: inout [Int: CGRect], nextValue: () -> [Int: CGRect]) {
+private struct LineHeightsKey: PreferenceKey {
+    static let defaultValue: [Int: CGFloat] = [:]
+    static func reduce(value: inout [Int: CGFloat], nextValue: () -> [Int: CGFloat]) {
         value.merge(nextValue()) { $1 }
     }
 }
