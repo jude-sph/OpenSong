@@ -504,7 +504,9 @@ struct UpNextList: View {
     let model: PreviewPlayerModel
     @State private var queueDragOffset: Int?
     @State private var queueDragTranslation: CGFloat = 0
-    @State private var queueRowStride: CGFloat = 39
+    /// Every queue row is exactly this tall, so the drag arithmetic needs no measuring and the
+    /// lazy stack never has to lay out off-screen rows to know where things are.
+    private static let rowHeight: CGFloat = 38
 
     /// One scrolling column: History (oldest at the top) ▸ Now Playing ▸ Up Next. It opens with
     /// Now Playing at the top of the popover — the zero point — so Up Next reads as before and
@@ -518,15 +520,24 @@ struct UpNextList: View {
             Divider().overlay(theme.sep)
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
+                    // Lazy: a queue started from the library holds every song in it, and an eager
+                    // stack built (and fetched artwork for) all of them each time the popover opened.
+                    LazyVStack(alignment: .leading, spacing: 0) {
                         if !past.isEmpty {
                             sectionLabel("History")
                             // Keyed by position: the log holds repeats.
-                            ForEach(Array(past.enumerated()), id: \.offset) { _, song in
+                            ForEach(past.indices, id: \.self) { h in
+                                let song = past[h]
                                 UpNextRowContent(song: song, artVersion: store.artVersion)
                                     .opacity(0.6)
-                                    .padding(.horizontal, 12).padding(.vertical, 6)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 12)
+                                    .frame(maxWidth: .infinity, minHeight: Self.rowHeight,
+                                           maxHeight: Self.rowHeight, alignment: .leading)
+                                    .contentShape(Rectangle())
+                                    // Queues a copy; the history entry itself stays as it was.
+                                    .contextMenu {
+                                        Button("Play Next") { model.playNext([song]) }
+                                    }
                             }
                         }
                         nowPlaying.id(Self.nowAnchor)
@@ -576,59 +587,50 @@ struct UpNextList: View {
         .background(theme.stripe)
     }
 
-    /// The reorderable rows. The drop-line overlay and the row-stride measurement are scoped to this
-    /// stack alone, so the history above doesn't skew the drag arithmetic.
-    private func upNextRows(_ up: [SongRow]) -> some View {
-        VStack(spacing: 0) {
-            // Keyed by position: the same song can be queued more than once.
-            ForEach(Array(up.enumerated()), id: \.offset) { i, song in
-                let dragging = queueDragOffset == i
-                HStack(spacing: 8) {
-                    Image(systemName: "line.3.horizontal").font(.system(size: 10))
-                        .foregroundStyle(theme.text3)
-                    UpNextRowContent(song: song, artVersion: store.artVersion)
-                    Spacer(minLength: 8)
-                    Button { model.removeUpNext(at: i) } label: {
-                        Image(systemName: "minus.circle").font(.system(size: 13)).foregroundStyle(theme.text3)
-                    }.buttonStyle(.plain).help("Remove from queue")
-                }
-                .padding(.horizontal, 12).padding(.vertical, 6)
-                .contentShape(Rectangle())
-                .background(dragging ? theme.stripe : Color.clear)
-                .offset(y: dragging ? queueDragTranslation : 0)
-                .zIndex(dragging ? 1 : 0)
-                .shadow(color: .black.opacity(dragging ? 0.25 : 0), radius: 6)
-                .gesture(queueReorderGesture(offset: i, count: up.count))
-                .contextMenu {
-                    if i > 0 { Button("Move to Top") { model.moveUpNext(from: i, to: 0) } }
-                    if i > 0 { Button("Move Up") { model.moveUpNext(from: i, to: i - 1) } }
-                    if i < up.count - 1 { Button("Move Down") { model.moveUpNext(from: i, to: i + 1) } }
-                    Divider()
-                    Button("Remove from Queue", role: .destructive) { model.removeUpNext(at: i) }
+    /// The reorderable rows, laid out directly in the parent's lazy stack. The drop line is drawn
+    /// on the target row itself (above it when moving up, below when moving down), so it needs no
+    /// knowledge of where the Up Next section starts.
+    @ViewBuilder private func upNextRows(_ up: [SongRow]) -> some View {
+        let target = queueDragOffset.map { queueDropTarget(start: $0, count: up.count) }
+        // Keyed by position: the same song can be queued more than once.
+        ForEach(up.indices, id: \.self) { i in
+            let song = up[i]
+            let dragging = queueDragOffset == i
+            HStack(spacing: 8) {
+                Image(systemName: "line.3.horizontal").font(.system(size: 10))
+                    .foregroundStyle(theme.text3)
+                UpNextRowContent(song: song, artVersion: store.artVersion)
+                Spacer(minLength: 8)
+                Button { model.removeUpNext(at: i) } label: {
+                    Image(systemName: "minus.circle").font(.system(size: 13)).foregroundStyle(theme.text3)
+                }.buttonStyle(.plain).help("Remove from queue")
+            }
+            .padding(.horizontal, 12)
+            .frame(height: Self.rowHeight)
+            .contentShape(Rectangle())
+            .background(dragging ? theme.stripe : Color.clear)
+            .overlay(alignment: target.map { $0 > (queueDragOffset ?? 0) } == true ? .bottom : .top) {
+                if let t = target, t == i, t != queueDragOffset {
+                    Rectangle().fill(theme.accent).frame(height: 2)
                 }
             }
-        }
-        // Where the dragged row will land: above the target when moving up, below it
-        // when moving down.
-        .overlay(alignment: .top) {
-            if let start = queueDragOffset,
-               case let target = queueDropTarget(start: start, count: up.count), target != start {
-                Rectangle().fill(theme.accent).frame(height: 2)
-                    .offset(y: CGFloat(target > start ? target + 1 : target) * queueRowStride)
+            .offset(y: dragging ? queueDragTranslation : 0)
+            .zIndex(dragging ? 1 : 0)
+            .shadow(color: .black.opacity(dragging ? 0.25 : 0), radius: 6)
+            .gesture(queueReorderGesture(offset: i, count: up.count))
+            .contextMenu {
+                if i > 0 { Button("Move to Top") { model.moveUpNext(from: i, to: 0) } }
+                if i > 0 { Button("Move Up") { model.moveUpNext(from: i, to: i - 1) } }
+                if i < up.count - 1 { Button("Move Down") { model.moveUpNext(from: i, to: i + 1) } }
+                Divider()
+                Button("Remove from Queue", role: .destructive) { model.removeUpNext(at: i) }
             }
-        }
-        .background(GeometryReader { geo in
-            Color.clear.preference(key: RowStrideKey.self,
-                                   value: up.isEmpty ? 39 : geo.size.height / CGFloat(up.count))
-        })
-        .onPreferenceChange(RowStrideKey.self) { stride in
-            Task { @MainActor in queueRowStride = max(1, stride) }
         }
     }
 
     private func queueDropTarget(start: Int, count: Int) -> Int {
         RowDrag.targetIndex(startIndex: start, translation: queueDragTranslation,
-                            rowStride: queueRowStride, count: count)
+                            rowStride: Self.rowHeight, count: count)
     }
 
     /// `minimumDistance` keeps clicks on the remove button working.
