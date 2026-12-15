@@ -218,8 +218,10 @@ final class AppStore {
     private func bootstrap() throws {
         let dbURL: URL
         if renderMode {
-            // Fresh, seeded, throwaway DB so screenshots are populated.
-            dbURL = try supportDir().appendingPathComponent("render-\(UUID().uuidString).sqlite")
+            // Fresh, seeded, throwaway DB so screenshots are populated. In the temp folder, not
+            // Application Support: every render used to leave one behind there (1,100+ of them).
+            dbURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("opensong-render-\(UUID().uuidString).sqlite")
         } else {
             dbURL = try supportDir().appendingPathComponent("library.sqlite")
         }
@@ -230,6 +232,18 @@ final class AppStore {
         adoptKnownDeviceIfNeeded()   // so the first reload already knows what's on the device
         reload()
         refreshDevice()
+        repairMissingDurationsInBackground()
+    }
+
+    /// Songs downloaded from a pasted link used to be saved with a length of 0 (shown as 0:00).
+    /// Re-probe those once, off the main thread, and reload if any were fixed.
+    private func repairMissingDurationsInBackground() {
+        guard !renderMode, let importer,
+              songs.contains(where: { $0.durationSec < 1 }) else { return }
+        Task {
+            let fixed = await Task.detached(priority: .utility) { importer.repairMissingDurations() }.value
+            if fixed > 0 { reload() }
+        }
     }
 
     private func rebuildEngines() {

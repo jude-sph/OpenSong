@@ -139,12 +139,32 @@ public struct Importer: Sendable {
         return try importAll([(url, pr, identity)], source: source, replacing: replacing)[0]
     }
 
+    /// One-off repair for songs imported before the fallback above: re-probe any library song
+    /// whose stored length is 0 and save the real one. Returns how many were fixed; cheap no-op
+    /// once there are none.
+    @discardableResult
+    public func repairMissingDurations() -> Int {
+        guard let pairs = try? store.allAssetsWithIdentity() else { return 0 }
+        var fixed = 0
+        for (asset, ident) in pairs where ident.durationSec < 1 {
+            let path = (asset.masterPath as NSString).expandingTildeInPath
+            guard let pr = try? probe.probe(URL(fileURLWithPath: path)), pr.durationSec > 0 else { continue }
+            var updated = ident; updated.durationSec = pr.durationSec
+            if (try? store.upsertIdentity(updated)) != nil { fixed += 1 }
+        }
+        return fixed
+    }
+
     // MARK: shared internals
 
     private func importAll(_ inputs: [(URL, ProbeResult, TrackIdentity)],
                            source: AudioSource, replacing: Int64? = nil) throws -> [AudioAsset] {
         var results: [AudioAsset] = []
-        for (url, pr, chosen) in inputs {
+        for (url, pr, given) in inputs {
+            // A wish with no catalogue length (Paste URL, Custom Item) arrives with 0 — the file
+            // we just probed knows better. Without this the song shows 0:00 forever.
+            var chosen = given
+            if chosen.durationSec <= 0 { chosen.durationSec = pr.durationSec }
             let hash = try Self.sha256(of: url)
 
             // An explicit replacement overrides both dedup rules below. The user has told us the

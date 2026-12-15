@@ -14,6 +14,24 @@ private func makeImporter(libraryRoot: URL, resolverData: Data = Data("{\"result
 }
 
 func registerImporterTests() {
+    t.test("a download with no known length takes the probed one (no 0:00 songs)") {
+        let root = try TestSupport.tempDir("imp-dur-root")
+        let (importer, store) = try makeImporter(libraryRoot: root)
+        let file = try TestSupport.tempDir("imp-dur-src").appendingPathComponent("dl.mp3")
+        try TestSupport.makeMP3(at: file, title: "x", artist: "y", album: "z", bitrateKbps: 128, seconds: 3)
+        // What a Paste URL / Custom Item wish produces: durationSec 0.
+        let wish = WishItem(title: "Pasted", artist: "Someone", source: .custom)
+        let asset = try importer.importOne(file, identity: wish.identity, source: .downloaded)
+        let saved = try store.identity(asset.identityID)!
+        try t.expect(abs(saved.durationSec - 3) < 0.5, "stored length is the file's (~3s), got \(saved.durationSec)")
+
+        // And the repair for songs saved before the fix.
+        var broken = saved; broken.durationSec = 0
+        _ = try store.upsertIdentity(broken)
+        try t.expectEqual(importer.repairMissingDurations(), 1, "one song repaired")
+        try t.expect(try store.identity(asset.identityID)!.durationSec > 2.5, "length restored")
+        try t.expectEqual(importer.repairMissingDurations(), 0, "no-op once fixed")
+    }
     t.test("scanLoose builds candidates; untagged falls back to filename") {
         let src = try TestSupport.tempDir("loose")
         try TestSupport.makeMP3(at: src.appendingPathComponent("tagged.mp3"),
