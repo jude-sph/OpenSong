@@ -1312,6 +1312,11 @@ pushed to the Walkman by hand — covers now display on the player.
 - [x] **Lyrics panel opened in two phases** — SwiftUI slid the panel while NSWindow ran its own resize animation on a different clock, so the dark panel and the white content moved separately. Now one motion (`AppStore.setLyricsOpen`): the content area is frozen at its width, the window frame animates (0.32s), and the panel's slot is whatever the moving edge opens up; min window width is raised only after it settles. No screen room → a single SwiftUI slide instead.
 - [x] **Content couldn't scroll/click with lyrics open** — the blurred cover is drawn at fill size ×1.4 and only visually clipped; its invisible overhang covered the content area and took the events. Background is `allowsHitTesting(false)`, panel has a rectangular content shape.
 - [x] **"finding a new version" badge wrapped and crushed the title** — now a shared `ReplacingTag`: icon-only tinted circle in the library's narrow title column (tooltip explains), one-line "Replacing" pill on the Pending row. Also: offscreen renders no longer read/write the real `showLyrics` preference (they share the app's defaults domain, so renders were drawn with the panel open).
+- [x] **Lyrics follow snapped from line to line** — `ScrollViewProxy.scrollTo` on macOS drives NSScrollView, which ignores the SwiftUI animation and jumps. The synced view is no longer a ScrollView: lines are one column (each line's frame measured) moved by a spring-animated offset that puts the sung line at 36% height. Trackpad/wheel scrolling is caught with a scroll-wheel monitor scoped to the panel and moves the column directly (clamped to the lyrics); 3.5s after the last scroll it glides back. Clicks go through one viewport-sized layer that maps the y to a line, so the overhanging column can't take clicks outside the panel. Live motion not verifiable from here.
+
+## 2026-12-15 — Download size (decided: leave as-is)
+
+- [ ] **Downloads ~3× larger than needed** — Opus source re-encoded to ~400k AAC (~3.8 GB for ~330 downloads; ~1.3 GB if YouTube's AAC stream were copied). User declined re-downloading. Full write-up, SQL and the exact fix: **`IFYOUNEEDSPACE.md`** in the repo root.
 
 ## Backlog
 

@@ -119,13 +119,25 @@ struct LyricsPanel: View {
 }
 
 /// Timed lyrics that follow the song: the current line bright with a soft glow, the rest dimmed
-/// (and, further away, very slightly blurred) — click a line to jump there. Scrolling by hand
-/// pauses the follow for a few seconds.
+/// (and, further away, very slightly blurred) — click a line to jump there.
+///
+/// Not a ScrollView: asking the Mac's scroll view to scroll to a line ignores SwiftUI animation and
+/// snaps. Instead the lines are one column moved by an animated offset, so following the song is a
+/// spring glide. Scrolling by hand (trackpad or wheel) moves the column directly; a few seconds
+/// after you stop, it glides back to the line being sung.
 private struct SyncedLyricsView: View {
     let model: PreviewPlayerModel
     let lines: [LyricLine]
     @State private var current: Int? = nil
+    @State private var frames: [Int: CGRect] = [:]     // each line's frame within the column
+    @State private var anchorY: CGFloat = 0             // column y that sits at the reading line
+    @State private var manualOffset: CGFloat = 0        // how far the reader has scrolled away
+    @State private var manual = false
     @State private var manualUntil: Date = .distantPast
+
+    /// Where the sung line sits, as a fraction of the panel's height.
+    private static let readingLine: CGFloat = 0.36
+    private static let glide = Animation.spring(response: 0.75, dampingFraction: 0.9)
 
     /// A gap worth showing the breathing dots for: an empty line, or a long intro.
     private var introGap: Bool { (lines.first?.time ?? 0) > 3 }
@@ -146,29 +158,44 @@ private struct SyncedLyricsView: View {
         }
     }
 
-    private var live: some View {
-        ScrollViewReader { proxy in
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 18) {
-                    Color.clear.frame(height: 90)
-                    if introGap {
-                        BreathingDots(active: current == nil).id(-1)
-                    }
-                    ForEach(lines.indices, id: \.self) { i in
-                        line(i).id(i)
-                    }
-                    Color.clear.frame(height: 260)
-                }
-                .padding(.horizontal, 24)
-                .frame(maxWidth: .infinity, alignment: .leading)
+    private var column: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            if introGap {
+                BreathingDots(active: current == nil).modifier(MeasureLine(index: -1))
             }
-            .modifier(PauseFollowOnScroll(until: $manualUntil))
-            .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.08),
-                                         .init(color: .black, location: 0.85), .init(color: .clear, location: 1)],
-                                 startPoint: .top, endPoint: .bottom))
-            .onChange(of: current) { _, idx in follow(proxy, idx) }
-            .onAppear { current = LRC.currentIndex(lines, at: model.audioTime); follow(proxy, current, animated: false) }
+            ForEach(lines.indices, id: \.self) { i in
+                line(i).modifier(MeasureLine(index: i))
+            }
         }
+        .padding(.horizontal, 24)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .coordinateSpace(.named(MeasureLine.space))
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var live: some View {
+        GeometryReader { geo in
+            let shift = geo.size.height * Self.readingLine - anchorY + manualOffset
+            column
+                .offset(y: shift)
+                .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
+                // The column hangs far outside the panel; only this viewport-sized layer takes clicks.
+                .allowsHitTesting(false)
+                .overlay {
+                    Color.clear.contentShape(Rectangle())
+                        .onTapGesture(coordinateSpace: .local) { p in tap(atColumnY: p.y - shift) }
+                }
+        }
+        .clipped()
+        .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.08),
+                                     .init(color: .black, location: 0.85), .init(color: .clear, location: 1)],
+                             startPoint: .top, endPoint: .bottom))
+        .background(ScrollWheelCatcher { scrolled(by: $0) })
+        .onPreferenceChange(LineFramesKey.self) { f in
+            Task { @MainActor in measured(f) }
+        }
+        .onChange(of: current) { _, idx in follow(idx) }
+        .onAppear { current = LRC.currentIndex(lines, at: model.audioTime) }
         // Poll the true playhead (the bar's 4×/s tick is too coarse to land a line on the beat),
         // but only touch state when the line actually changes.
         .task(id: lines.count) {
@@ -178,16 +205,54 @@ private struct SyncedLyricsView: View {
                 try? await Task.sleep(nanoseconds: 50_000_000)
             }
         }
+        // A few seconds after the reader stops scrolling, glide back to the sung line.
+        .task(id: manualUntil) {
+            guard manual else { return }
+            let wait = manualUntil.timeIntervalSinceNow
+            if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
+            guard !Task.isCancelled else { return }
+            withAnimation(.spring(response: 1.0, dampingFraction: 1)) { manualOffset = 0; manual = false }
+        }
     }
 
-    private func follow(_ proxy: ScrollViewProxy, _ idx: Int?, animated: Bool = true) {
-        guard Date() >= manualUntil else { return }
-        let target = idx ?? (introGap ? -1 : 0)
-        if animated {
-            withAnimation(.spring(response: 0.6, dampingFraction: 0.86)) { proxy.scrollTo(target, anchor: UnitPoint(x: 0, y: 0.32)) }
-        } else {
-            proxy.scrollTo(target, anchor: UnitPoint(x: 0, y: 0.32))
+    private func targetY(_ idx: Int?) -> CGFloat? { frames[idx ?? (introGap ? -1 : 0)]?.midY }
+
+    /// Layout changed (first appearance, a resize, a line rewrapping): re-pin without animating.
+    private func measured(_ f: [Int: CGRect]) {
+        guard f != frames else { return }
+        frames = f
+        if let y = targetY(current) {
+            var t = Transaction(); t.disablesAnimations = true
+            withTransaction(t) {
+                if manual { manualOffset += y - anchorY }
+                anchorY = y
+            }
         }
+    }
+
+    private func follow(_ idx: Int?) {
+        guard let y = targetY(idx) else { return }
+        if manual {
+            // Hold still while they're reading elsewhere; the glide home happens on its own.
+            var t = Transaction(); t.disablesAnimations = true
+            withTransaction(t) { manualOffset += y - anchorY; anchorY = y }
+        } else {
+            withAnimation(Self.glide) { anchorY = y }
+        }
+    }
+
+    private func scrolled(by dy: CGFloat) {
+        guard let lo = frames.values.map(\.midY).min(), let hi = frames.values.map(\.midY).max() else { return }
+        manual = true
+        manualUntil = Date().addingTimeInterval(3.5)
+        // Keep some line within reach of the reading line: no scrolling off into empty space.
+        manualOffset = min(max(manualOffset + dy, anchorY - hi), anchorY - lo)
+    }
+
+    private func tap(atColumnY y: CGFloat) {
+        guard let i = frames.filter({ $0.key >= 0 && $0.value.insetBy(dx: 0, dy: -9).contains(CGPoint(x: $0.value.midX, y: y)) })
+                .map(\.key).first else { return }
+        seek(to: lines[i].time)
     }
 
     @ViewBuilder private func line(_ i: Int) -> some View {
@@ -206,12 +271,10 @@ private struct SyncedLyricsView: View {
                 .shadow(color: .white.opacity(isCurrent ? 0.55 : 0), radius: isCurrent ? 9 : 0)
                 .shadow(color: .white.opacity(isCurrent ? 0.25 : 0), radius: isCurrent ? 22 : 0)
                 // Depth while following; crisp while you're reading by hand.
-                .blur(radius: Date() < manualUntil ? 0 : (distance >= 3 ? 1.2 : (distance == 2 ? 0.5 : 0)))
+                .blur(radius: manual ? 0 : (distance >= 3 ? 1.2 : (distance == 2 ? 0.5 : 0)))
                 .scaleEffect(isCurrent ? 1 : 0.95, anchor: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
-                .contentShape(Rectangle())
-                .onTapGesture { seek(to: lines[i].time) }
                 .animation(.spring(response: 0.5, dampingFraction: 0.8), value: isCurrent)
                 .animation(.easeOut(duration: 0.4), value: distance)
         }
@@ -219,7 +282,9 @@ private struct SyncedLyricsView: View {
 
     private func seek(to time: Double) {
         guard model.duration > 0 else { return }
-        manualUntil = .distantPast            // a click means "take me there", so follow again
+        // A click means "take me there", so follow again from wherever they'd scrolled to.
+        manualUntil = .distantPast
+        withAnimation(Self.glide) { manual = false; manualOffset = 0 }
         model.seek(toFraction: time / model.duration)
         current = LRC.currentIndex(lines, at: time + 0.15)
     }
@@ -266,16 +331,53 @@ private struct PlainLyricsView: View {
     }
 }
 
-/// Scrolling by hand holds the auto-follow off for a few seconds after you stop.
-private struct PauseFollowOnScroll: ViewModifier {
-    @Binding var until: Date
+/// Reports a lyric line's frame within the column, so the column can be moved to put it on the
+/// reading line.
+private struct MeasureLine: ViewModifier {
+    static let space = "lyrics-column"
+    let index: Int
     func body(content: Content) -> some View {
-        if #available(macOS 15.0, *) {
-            content.onScrollPhaseChange { _, phase in
-                if phase != .idle && phase != .animating { until = Date().addingTimeInterval(3.5) }
+        content.background(GeometryReader { g in
+            Color.clear.preference(key: LineFramesKey.self, value: [index: g.frame(in: .named(Self.space))])
+        })
+    }
+}
+
+private struct LineFramesKey: PreferenceKey {
+    static let defaultValue: [Int: CGRect] = [:]
+    static func reduce(value: inout [Int: CGRect], nextValue: () -> [Int: CGRect]) {
+        value.merge(nextValue()) { $1 }
+    }
+}
+
+/// Hands trackpad / mouse-wheel scrolling over the view it sits behind to `onScroll` (points;
+/// positive moves the content down). It never takes clicks itself.
+private struct ScrollWheelCatcher: NSViewRepresentable {
+    let onScroll: (CGFloat) -> Void
+    func makeNSView(context: Context) -> CatcherView {
+        let v = CatcherView(); v.onScroll = onScroll; return v
+    }
+    func updateNSView(_ v: CatcherView, context: Context) { v.onScroll = onScroll }
+
+    final class CatcherView: NSView {
+        var onScroll: ((CGFloat) -> Void)?
+        private var monitor: Any?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] e in
+                let inside = e.window != nil && e.window === self?.window
+                    && (self.map { $0.bounds.contains($0.convert(e.locationInWindow, from: nil)) } ?? false)
+                guard inside else { return e }
+                // Trackpads report points; a clicky wheel reports lines.
+                let dy = e.hasPreciseScrollingDeltas ? e.scrollingDeltaY : e.scrollingDeltaY * 16
+                MainActor.assumeIsolated { self?.onScroll?(dy) }
+                return nil
             }
-        } else {
-            content
         }
     }
 }
