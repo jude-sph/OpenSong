@@ -1,4 +1,5 @@
 import SwiftUI
+import OpenSongCore
 
 struct LibraryView: View {
     @Environment(AppStore.self) private var store
@@ -170,6 +171,21 @@ struct SongsTable: View {
     @Environment(AppStore.self) private var store
     @Environment(\.theme) private var theme
     @State private var anchor: Int? = nil
+    @State private var tableWidth: CGFloat = 1000
+
+    /// Which columns fit: the title keeps a readable width and the least useful columns step aside.
+    private var cols: SongColumnsLayout {
+        let keep: SongColumnsLayout.Column? = switch store.songSort.column {
+            case .artist: .artist
+            case .album: .album
+            case .dateAdded: .added
+            case .time: .time
+            case .kind: .kind
+            default: nil
+        }
+        // Row width less its side padding (40), the dot + artwork (41 + gap) and the title's spacer.
+        return SongColumnsLayout.fit(available: tableWidth - 109, spacing: 10, keep: keep)
+    }
 
     /// Songs a context action applies to: the multi-selection if the clicked song is part
     /// of it, otherwise just the clicked song.
@@ -237,12 +253,13 @@ struct SongsTable: View {
     }
 
     private var table: some View {
-        VStack(spacing: 0) {
-            headerRow
+        let cols = cols
+        return VStack(spacing: 0) {
+            headerRow(cols)
             Divider().overlay(theme.sep)
             ScrollOrStack(alignment: .leading) {
                 ForEach(Array(store.filteredSongs.enumerated()), id: \.element.id) { idx, song in
-                    rowView(song, striped: idx % 2 == 1)
+                    rowView(song, striped: idx % 2 == 1, cols: cols)
                         .contentShape(Rectangle())
                         .onTapGesture(count: 2) { store.player.play(song, in: store.filteredSongs) }
                         .onTapGesture { handleTap(idx, song) }
@@ -293,19 +310,20 @@ struct SongsTable: View {
                 }
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { tableWidth = $0 }
     }
 
-    private var headerRow: some View {
+    private func headerRow(_ cols: SongColumnsLayout) -> some View {
         HStack(spacing: 10) {
             // Spans the on-device dot + artwork columns (neither is labelled) so there's a
             // usable target for sorting on-device tracks to the top.
             deviceHeaderCell
             cell("TITLE", .title, width: nil, align: .leading)
-            cell("ARTIST", .artist, width: 175, align: .leading)
-            cell("ALBUM", .album, width: 175, align: .leading)
-            cell("ADDED", .dateAdded, width: 84, align: .trailing)
-            cell("TIME", .time, width: 50, align: .trailing)
-            cell("KIND", .kind, width: 78, align: .trailing)
+            if cols.shows(.artist) { cell("ARTIST", .artist, width: cols.nameWidth, align: .leading) }
+            if cols.shows(.album) { cell("ALBUM", .album, width: cols.nameWidth, align: .leading) }
+            if cols.shows(.added) { cell("ADDED", .dateAdded, width: 84, align: .trailing) }
+            if cols.shows(.time) { cell("TIME", .time, width: 50, align: .trailing) }
+            if cols.shows(.kind) { cell("KIND", .kind, width: 78, align: .trailing) }
         }
         .padding(.horizontal, 20).frame(height: 26)
         .background(theme.header)
@@ -347,7 +365,7 @@ struct SongsTable: View {
         .onTapGesture { store.songSort.toggle(col) }
     }
 
-    private func rowView(_ song: SongRow, striped: Bool) -> some View {
+    private func rowView(_ song: SongRow, striped: Bool, cols: SongColumnsLayout) -> some View {
         let selected = store.selection.contains(song.id)
         let playing = store.player.current?.id == song.id
         return HStack(spacing: 10) {
@@ -364,11 +382,21 @@ struct SongsTable: View {
                     .help("Marked for replacement — pick a new version in Pending.")
             }
             Spacer(minLength: 8)
-            Text(song.artist).foregroundStyle(selected ? theme.selText.opacity(0.85) : theme.text2).lineLimit(1).frame(width: 175, alignment: .leading)
-            Text(song.album).foregroundStyle(selected ? theme.selText.opacity(0.85) : theme.text2).lineLimit(1).frame(width: 175, alignment: .leading)
-            Text(song.addedLabel).font(.system(size: 12)).foregroundStyle(selected ? theme.selText.opacity(0.85) : theme.text3).monospacedDigit().frame(width: 84, alignment: .trailing)
-            Text(song.timeLabel).foregroundStyle(selected ? theme.selText : theme.text2).monospacedDigit().frame(width: 50, alignment: .trailing)
-            Text(song.kindLabel).font(.system(size: 11)).foregroundStyle(selected ? theme.selText.opacity(0.85) : theme.text3).frame(width: 78, alignment: .trailing)
+            if cols.shows(.artist) {
+                Text(song.artist).foregroundStyle(selected ? theme.selText.opacity(0.85) : theme.text2).lineLimit(1).frame(width: cols.nameWidth, alignment: .leading)
+            }
+            if cols.shows(.album) {
+                Text(song.album).foregroundStyle(selected ? theme.selText.opacity(0.85) : theme.text2).lineLimit(1).frame(width: cols.nameWidth, alignment: .leading)
+            }
+            if cols.shows(.added) {
+                Text(song.addedLabel).font(.system(size: 12)).foregroundStyle(selected ? theme.selText.opacity(0.85) : theme.text3).monospacedDigit().frame(width: 84, alignment: .trailing)
+            }
+            if cols.shows(.time) {
+                Text(song.timeLabel).foregroundStyle(selected ? theme.selText : theme.text2).monospacedDigit().frame(width: 50, alignment: .trailing)
+            }
+            if cols.shows(.kind) {
+                Text(song.kindLabel).font(.system(size: 11)).foregroundStyle(selected ? theme.selText.opacity(0.85) : theme.text3).frame(width: 78, alignment: .trailing)
+            }
         }
         .font(.system(size: 13))
         .padding(.horizontal, 20).frame(height: 32)

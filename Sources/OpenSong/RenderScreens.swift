@@ -84,6 +84,10 @@ func renderScreens() {
     write("20-lyrics-light", dark: false, size: CGSize(width: winSize.width + LyricsPanel.width, height: winSize.height)) {
         RootShot(view: .lyrics)
     }
+    // Narrowest window with lyrics open: the song table drops columns rather than crush titles.
+    write("22-lyrics-narrow-dark", dark: true, size: CGSize(width: 960 + LyricsPanel.width, height: winSize.height)) {
+        RootShot(view: .lyrics)
+    }
     write("21-find-lyrics-dark", dark: true, size: CGSize(width: 720, height: 520)) {
         SheetShot { FindLyricsFirst() }
     }

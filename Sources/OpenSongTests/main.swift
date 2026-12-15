@@ -50,5 +50,6 @@ registerSpotifyClientTests()
 registerShuffleDBTests()
 registerShuffleSyncTests()
 registerOfflinePlanTests()
+registerSongColumnsLayoutTests()
 
 t.runAll()
