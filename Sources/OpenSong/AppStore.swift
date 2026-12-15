@@ -109,6 +109,11 @@ final class AppStore {
     /// back lands where you left off (the list view is rebuilt on return, losing its own state).
     @ObservationIgnored var appleMusicScrollID: String? = nil   // ignored: scrolling must not re-render
     @ObservationIgnored var spotifyScrollID: String? = nil
+    /// Pending screen: which playlists are opened up, whether Completed is shown, and the scroll
+    /// position — kept here so going into Review and coming back finds the screen as you left it.
+    var pendingExpanded: Set<String> = []
+    var pendingShowCompleted = false
+    @ObservationIgnored var pendingScrollID: String? = nil
     var spotifyLoading = false
     var spotifyError: String? = nil
     var spotifySourceLabel = ""                    // "user: jude" / "playlist" — for the header
@@ -1990,6 +1995,8 @@ final class AppStore {
         // A grouped playlist from Apple Music.
         _ = try? store.addWish(WishItem(title: "Nights", artist: "Frank Ocean", album: "Blonde", durationSec: 307, source: .appleMusic, state: .wishlist, playlistName: "blonde faves"))
         _ = try? store.addWish(WishItem(title: "White Ferrari", artist: "Frank Ocean", album: "Blonde", durationSec: 248, source: .appleMusic, state: .matching, playlistName: "blonde faves"))
+        // A finished playlist: Pending folds it under Completed.
+        _ = try? store.addWish(WishItem(title: "Kid A", artist: "Radiohead", album: "Kid A", durationSec: 284, source: .appleMusic, state: .downloaded, playlistName: "late night"))
         reload()
     }
     func seedMatchForRender() {

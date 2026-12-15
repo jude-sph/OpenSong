@@ -4,11 +4,12 @@ import OpenSongCore
 struct WishlistView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.theme) private var theme
-    @State private var expandedComplete: Set<String> = []   // completed groups the user re-opened
 
     var body: some View {
-        VStack(spacing: 0) {
-            ContentHeader(title: "Pending", subtitle: "\(store.wishItems.count) items") {
+        @Bindable var store = store
+        let layout = PendingLayout.build(store.wishItems)
+        return VStack(spacing: 0) {
+            ContentHeader(title: "Pending", subtitle: subtitle(layout)) {
                 HStack(spacing: 8) {
                     Button { store.openSheet = .addURL } label: {
                         Label("Paste URL", systemImage: "link")
@@ -20,54 +21,96 @@ struct WishlistView: View {
             }
             Divider().overlay(theme.sep)
             if store.wishItems.isEmpty {
-                VStack(spacing: 10) {
-                    Spacer()
-                    Image(systemName: "bookmark").font(.system(size: 34)).foregroundStyle(theme.text3)
-                    Text("Nothing pending").font(.system(size: 14, weight: .semibold)).foregroundStyle(theme.text)
-                    Text("Add a custom item to find and download it from YouTube.")
-                        .font(.system(size: 12)).foregroundStyle(theme.text3)
-                    Spacer()
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                emptyState(icon: "bookmark", title: "Nothing pending",
+                           detail: "Add a custom item to find and download it from YouTube.")
             } else {
-                ScrollOrStack(alignment: .leading) {
-                    let groups = Dictionary(grouping: store.wishItems.filter { $0.playlistName != nil },
-                                            by: { $0.playlistName! })
-                    let loose = store.wishItems.filter { $0.playlistName == nil }
-                    ForEach(groups.keys.sorted(), id: \.self) { name in
-                        let items = groups[name] ?? []
-                        let complete = !items.contains { $0.state != .downloaded }
-                        let expanded = !complete || expandedComplete.contains(name)
-                        groupHeader(name, items, complete: complete, expanded: expanded)
-                        if expanded {
-                            ForEach(items, id: \.id) { wish in row(wish, indented: true) }
-                        }
+                RememberedScrollList(position: $store.pendingScrollID) {
+                    if layout.active.isEmpty {
+                        allCaughtUp.id("caught-up")
                     }
-                    if !loose.isEmpty {
-                        if !groups.isEmpty { sectionLabel("Songs") }
-                        ForEach(loose, id: \.id) { wish in row(wish) }
+                    ForEach(layout.active) { entry in entryView(entry) }
+                    if !layout.completed.isEmpty {
+                        completedHeader(layout.completed.count).id("completed")
+                        if store.pendingShowCompleted {
+                            ForEach(layout.completed) { entry in entryView(entry) }
+                        }
                     }
                 }
             }
         }
     }
 
-    private func sectionLabel(_ text: String) -> some View {
-        Text(text.uppercased()).font(.system(size: 11, weight: .semibold)).tracking(0.4)
-            .foregroundStyle(theme.text3).padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 2)
-            .frame(maxWidth: .infinity, alignment: .leading)
+    private func subtitle(_ layout: PendingLayout) -> String {
+        if layout.toReview == 0 { return "Nothing to review" }
+        let lists = layout.activePlaylists
+        return "\(layout.toReview) to review" + (lists == 0 ? "" : " · \(lists) playlist\(lists == 1 ? "" : "s")")
     }
 
-    private func groupHeader(_ name: String, _ items: [WishItem], complete: Bool, expanded: Bool) -> some View {
+    private func emptyState(icon: String, title: String, detail: String) -> some View {
+        VStack(spacing: 10) {
+            Spacer()
+            Image(systemName: icon).font(.system(size: 34)).foregroundStyle(theme.text3)
+            Text(title).font(.system(size: 14, weight: .semibold)).foregroundStyle(theme.text)
+            Text(detail).font(.system(size: 12)).foregroundStyle(theme.text3)
+            Spacer()
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var allCaughtUp: some View {
+        VStack(spacing: 6) {
+            Image(systemName: "checkmark.circle").font(.system(size: 26)).foregroundStyle(theme.green)
+            Text("All caught up").font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.text)
+            Text("Everything you've queued is downloaded.").font(.system(size: 12)).foregroundStyle(theme.text3)
+        }
+        .frame(maxWidth: .infinity).padding(.vertical, 28)
+    }
+
+    @ViewBuilder private func entryView(_ entry: PendingLayout.Entry) -> some View {
+        switch entry {
+        case .group(let name, let items):
+            let expanded = store.pendingExpanded.contains(name)
+            groupHeader(name, items, expanded: expanded).id(entry.id)
+            if expanded {
+                ForEach(items, id: \.id) { wish in row(wish, indented: true).id("w:\(wish.id ?? 0)") }
+            }
+        case .song(let wish):
+            row(wish).id(entry.id)
+        }
+    }
+
+    /// The bottom line that holds everything finished. Closed by default: finished work isn't a
+    /// to-do, but downloaded wishes must stay (they prove ownership), so they're folded away here.
+    private func completedHeader(_ count: Int) -> some View {
+        let open = store.pendingShowCompleted
+        return HStack(spacing: 10) {
+            Image(systemName: open ? "chevron.down" : "chevron.right")
+                .font(.system(size: 11, weight: .semibold)).foregroundStyle(theme.text3).frame(width: 16)
+            Text("Completed").font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.text2)
+            Text("\(count)").font(.system(size: 11, weight: .semibold)).foregroundStyle(theme.text3)
+                .padding(.horizontal, 6).padding(.vertical, 1)
+                .background(theme.stripe, in: Capsule())
+            Spacer()
+        }
+        .padding(.horizontal, 20).padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .top) { Divider().overlay(theme.sep) }
+        .contentShape(Rectangle())
+        .onTapGesture { store.pendingShowCompleted.toggle() }
+    }
+
+    /// One line per playlist, closed by default: progress, what's left, and Review. Click to open.
+    private func groupHeader(_ name: String, _ items: [WishItem], expanded: Bool) -> some View {
         let downloaded = items.filter { $0.state == .downloaded }.count
         let pending = items.filter { $0.state != .downloaded }
         return HStack(spacing: 10) {
-            // Chevron only for completed groups (they collapse).
-            Image(systemName: complete ? (expanded ? "chevron.down" : "chevron.right") : "music.note.list")
-                .font(.system(size: complete ? 11 : 13, weight: complete ? .semibold : .regular))
-                .foregroundStyle(complete ? theme.text3 : theme.accent).frame(width: 16)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(name).font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.text)
-                Text("\(items.count) tracks · \(downloaded) downloaded").font(.system(size: 11)).foregroundStyle(theme.text3)
+            Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                .font(.system(size: 11, weight: .semibold)).foregroundStyle(theme.text3).frame(width: 16)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(name).font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.text).lineLimit(1)
+                Text(pending.isEmpty ? "\(items.count) tracks · all downloaded"
+                                     : "\(downloaded) of \(items.count) · \(pending.count) to review")
+                    .font(.system(size: 11)).foregroundStyle(theme.text3)
+                ProgressBar(value: items.isEmpty ? 0 : Double(downloaded) / Double(items.count)).frame(width: 220)
             }
             Spacer()
             if let first = pending.first, let id = first.id {
@@ -76,11 +119,11 @@ struct WishlistView: View {
                 Label("Complete", systemImage: "checkmark.circle.fill").font(.system(size: 12)).foregroundStyle(theme.green)
             }
         }
-        .padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 4)
+        .padding(.horizontal, 20).padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
         .onTapGesture {
-            guard complete else { return }
-            if expandedComplete.contains(name) { expandedComplete.remove(name) } else { expandedComplete.insert(name) }
+            if expanded { store.pendingExpanded.remove(name) } else { store.pendingExpanded.insert(name) }
         }
     }
 

@@ -39,6 +39,9 @@ final class PreviewPlayerModel {
 
     private var queue: [SongRow] = []
     private var index: Int = 0
+    /// Everything played before the current track, oldest first. Session-only, and independent of
+    /// the queue: nothing the queue does (reorder, repeat, skip back) rewrites it.
+    private(set) var history = PlayHistory<SongRow>()
     private var player: AVAudioPlayer?
     private var delegate: PlayerDelegate?
     private var tickTask: Task<Void, Never>?
@@ -59,6 +62,7 @@ final class PreviewPlayerModel {
     }
 
     private func start(_ song: SongRow) {
+        if let outgoing = current { history.record(outgoing) }
         let path = (song.path as NSString).expandingTildeInPath
         guard FileManager.default.fileExists(atPath: path),
               let p = try? AVAudioPlayer(contentsOf: URL(fileURLWithPath: path)) else {
@@ -135,6 +139,7 @@ final class PreviewPlayerModel {
         let sameTrack = nextIndex == index
         index = nextIndex
         if sameTrack, let p = player {
+            if let done = current { history.record(done) }      // a replay is still a play
             p.currentTime = 0
             currentTime = 0; progress = 0; finished = false
             p.play(); isPlaying = true
@@ -441,8 +446,9 @@ struct PreviewPlayerBar: View {
 
             // Queue
             Button { showQueue.toggle() } label: {
-                Image(systemName: "list.bullet").font(.system(size: 13)).foregroundStyle(model.upNext.isEmpty ? theme.text3 : theme.text2)
-            }.buttonStyle(.plain).disabled(model.upNext.isEmpty && !showQueue)
+                Image(systemName: "list.bullet").font(.system(size: 13))
+                    .foregroundStyle(model.current == nil && model.history.items.isEmpty ? theme.text3 : theme.text2)
+            }.buttonStyle(.plain).disabled(model.current == nil && model.history.items.isEmpty && !showQueue)
                 .popover(isPresented: $showQueue, arrowEdge: .top) { UpNextList(model: model) }
 
             // Volume
@@ -500,69 +506,124 @@ struct UpNextList: View {
     @State private var queueDragTranslation: CGFloat = 0
     @State private var queueRowStride: CGFloat = 39
 
-    /// Scrollable "Up next" list; each row has a minus button to drop it from the queue.
+    /// One scrolling column: History (oldest at the top) ▸ Now Playing ▸ Up Next. It opens with
+    /// Now Playing at the top of the popover — the zero point — so Up Next reads as before and
+    /// history is a scroll up. Each Up Next row has a minus button to drop it from the queue.
     var body: some View {
         let up = model.upNext
+        let past = model.history.items
         return VStack(alignment: .leading, spacing: 0) {
-            Text("Up Next").font(.system(size: 12, weight: .semibold)).foregroundStyle(theme.text)
+            Text("Queue").font(.system(size: 12, weight: .semibold)).foregroundStyle(theme.text)
                 .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 6)
             Divider().overlay(theme.sep)
-            if up.isEmpty {
-                Text("Queue is empty").font(.system(size: 12)).foregroundStyle(theme.text3)
-                    .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-            } else {
+            ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(spacing: 0) {
-                        // Keyed by position: the same song can be queued more than once.
-                        ForEach(Array(up.enumerated()), id: \.offset) { i, song in
-                            let dragging = queueDragOffset == i
-                            HStack(spacing: 8) {
-                                Image(systemName: "line.3.horizontal").font(.system(size: 10))
-                                    .foregroundStyle(theme.text3)
+                    VStack(alignment: .leading, spacing: 0) {
+                        if !past.isEmpty {
+                            sectionLabel("History")
+                            // Keyed by position: the log holds repeats.
+                            ForEach(Array(past.enumerated()), id: \.offset) { _, song in
                                 UpNextRowContent(song: song, artVersion: store.artVersion)
-                                Spacer(minLength: 8)
-                                Button { model.removeUpNext(at: i) } label: {
-                                    Image(systemName: "minus.circle").font(.system(size: 13)).foregroundStyle(theme.text3)
-                                }.buttonStyle(.plain).help("Remove from queue")
-                            }
-                            .padding(.horizontal, 12).padding(.vertical, 6)
-                            .contentShape(Rectangle())
-                            .background(dragging ? theme.stripe : Color.clear)
-                            .offset(y: dragging ? queueDragTranslation : 0)
-                            .zIndex(dragging ? 1 : 0)
-                            .shadow(color: .black.opacity(dragging ? 0.25 : 0), radius: 6)
-                            .gesture(queueReorderGesture(offset: i, count: up.count))
-                            .contextMenu {
-                                if i > 0 { Button("Move to Top") { model.moveUpNext(from: i, to: 0) } }
-                                if i > 0 { Button("Move Up") { model.moveUpNext(from: i, to: i - 1) } }
-                                if i < up.count - 1 { Button("Move Down") { model.moveUpNext(from: i, to: i + 1) } }
-                                Divider()
-                                Button("Remove from Queue", role: .destructive) { model.removeUpNext(at: i) }
+                                    .opacity(0.6)
+                                    .padding(.horizontal, 12).padding(.vertical, 6)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
                             }
                         }
-                    }
-                    // Where the dragged row will land: above the target when moving up, below it
-                    // when moving down.
-                    .overlay(alignment: .top) {
-                        if let start = queueDragOffset,
-                           case let target = queueDropTarget(start: start, count: up.count), target != start {
-                            Rectangle().fill(theme.accent).frame(height: 2)
-                                .offset(y: CGFloat(target > start ? target + 1 : target) * queueRowStride)
+                        nowPlaying.id(Self.nowAnchor)
+                        sectionLabel("Up Next")
+                        if up.isEmpty {
+                            Text("Nothing queued").font(.system(size: 12)).foregroundStyle(theme.text3)
+                                .padding(.horizontal, 12).padding(.vertical, 8)
+                        } else {
+                            upNextRows(up)
                         }
                     }
-                    .background(GeometryReader { geo in
-                        Color.clear.preference(key: RowStrideKey.self,
-                                               value: up.isEmpty ? 39 : geo.size.height / CGFloat(up.count))
-                    })
-                    .onPreferenceChange(RowStrideKey.self) { stride in
-                        Task { @MainActor in queueRowStride = max(1, stride) }
-                    }
-                }.frame(maxHeight: 280)
+                }
+                .frame(maxHeight: 340)
+                // After layout, or the popover's first pass ignores the jump.
+                .onAppear { Task { @MainActor in proxy.scrollTo(Self.nowAnchor, anchor: .top) } }
             }
         }
         .frame(width: 300)
         .background(theme.sheet)
         .onDisappear { endQueueDrag() }
+    }
+
+    private static let nowAnchor = "now-playing"
+
+    private func sectionLabel(_ text: String) -> some View {
+        Text(text.uppercased()).font(.system(size: 10, weight: .semibold)).tracking(0.4)
+            .foregroundStyle(theme.text3)
+            .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 2)
+    }
+
+    @ViewBuilder private var nowPlaying: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            sectionLabel("Now Playing")
+            if let song = model.current {
+                HStack(spacing: 8) {
+                    UpNextRowContent(song: song, artVersion: store.artVersion)
+                    Spacer(minLength: 8)
+                    Image(systemName: model.isPlaying ? "speaker.wave.2.fill" : "pause.fill")
+                        .font(.system(size: 10)).foregroundStyle(theme.accent)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 6)
+            } else {
+                Text("Nothing playing").font(.system(size: 12)).foregroundStyle(theme.text3)
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+            }
+        }
+        .background(theme.stripe)
+    }
+
+    /// The reorderable rows. The drop-line overlay and the row-stride measurement are scoped to this
+    /// stack alone, so the history above doesn't skew the drag arithmetic.
+    private func upNextRows(_ up: [SongRow]) -> some View {
+        VStack(spacing: 0) {
+            // Keyed by position: the same song can be queued more than once.
+            ForEach(Array(up.enumerated()), id: \.offset) { i, song in
+                let dragging = queueDragOffset == i
+                HStack(spacing: 8) {
+                    Image(systemName: "line.3.horizontal").font(.system(size: 10))
+                        .foregroundStyle(theme.text3)
+                    UpNextRowContent(song: song, artVersion: store.artVersion)
+                    Spacer(minLength: 8)
+                    Button { model.removeUpNext(at: i) } label: {
+                        Image(systemName: "minus.circle").font(.system(size: 13)).foregroundStyle(theme.text3)
+                    }.buttonStyle(.plain).help("Remove from queue")
+                }
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .contentShape(Rectangle())
+                .background(dragging ? theme.stripe : Color.clear)
+                .offset(y: dragging ? queueDragTranslation : 0)
+                .zIndex(dragging ? 1 : 0)
+                .shadow(color: .black.opacity(dragging ? 0.25 : 0), radius: 6)
+                .gesture(queueReorderGesture(offset: i, count: up.count))
+                .contextMenu {
+                    if i > 0 { Button("Move to Top") { model.moveUpNext(from: i, to: 0) } }
+                    if i > 0 { Button("Move Up") { model.moveUpNext(from: i, to: i - 1) } }
+                    if i < up.count - 1 { Button("Move Down") { model.moveUpNext(from: i, to: i + 1) } }
+                    Divider()
+                    Button("Remove from Queue", role: .destructive) { model.removeUpNext(at: i) }
+                }
+            }
+        }
+        // Where the dragged row will land: above the target when moving up, below it
+        // when moving down.
+        .overlay(alignment: .top) {
+            if let start = queueDragOffset,
+               case let target = queueDropTarget(start: start, count: up.count), target != start {
+                Rectangle().fill(theme.accent).frame(height: 2)
+                    .offset(y: CGFloat(target > start ? target + 1 : target) * queueRowStride)
+            }
+        }
+        .background(GeometryReader { geo in
+            Color.clear.preference(key: RowStrideKey.self,
+                                   value: up.isEmpty ? 39 : geo.size.height / CGFloat(up.count))
+        })
+        .onPreferenceChange(RowStrideKey.self) { stride in
+            Task { @MainActor in queueRowStride = max(1, stride) }
+        }
     }
 
     private func queueDropTarget(start: Int, count: Int) -> Int {

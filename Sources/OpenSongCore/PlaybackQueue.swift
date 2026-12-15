@@ -85,3 +85,18 @@ public enum RowDrag {
         return out
     }
 }
+
+/// Everything that has played, oldest first: a plain log, appended to whenever a track stops being
+/// the current one. It knows nothing of the queue — reordering, repeat modes and skipping back
+/// never rewrite it, and a track played twice is listed twice. Capped so a long session can't grow
+/// it without bound (the oldest entries go first).
+public struct PlayHistory<T>: Sendable where T: Sendable {
+    public private(set) var items: [T] = []
+    public let limit: Int
+    public init(limit: Int = 500) { self.limit = max(1, limit) }
+
+    public mutating func record(_ item: T) {
+        items.append(item)
+        if items.count > limit { items.removeFirst(items.count - limit) }
+    }
+}

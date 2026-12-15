@@ -1287,3 +1287,8 @@ pushed to the Walkman by hand — covers now display on the player.
 - [x] **"Add to Pending" looked like it did nothing** — the list-row button counted tracks *not owned*, which still includes ones already in Pending, so it never changed. New shared row status (Apple Music + Spotify): "Add N to Pending" → "Add N more" → amber "N in Pending" → "Complete".
 - [x] **Back from a playlist reset the list to the top** — list scroll position now kept in the store (Apple Music + Spotify), same approach as the album grid.
 - Perf: `isPending`/`isOwned` wish lookups are now a memoised set instead of a scan of every wish per track.
+
+## 2026-12-15 — Queue history + Pending tidy
+
+- [x] **Queue shows play history** — the queue popover is now History ▸ Now Playing ▸ Up Next, opening scrolled to Now Playing (scroll up for history). History is a dumb append-only log (`PlayHistory`, session-only, capped at 500): every track that stops being current is recorded, repeats and repeat-one replays included; queue reorders/skips never rewrite it.
+- [x] **Pending was messy** — rebuilt around `PendingLayout` (tested): only work left to review is listed, playlists and loose songs interleaved newest-first; playlists folded to one line (progress, "N of M · K to review", Review); finished playlists + downloaded songs hidden under a closed "Completed (N)" line (kept, not deleted — downloaded wishes prove ownership); header reads "N to review · K playlists"; expand state, Completed toggle and scroll position live in the store so Review → back keeps them.
